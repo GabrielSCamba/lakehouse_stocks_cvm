@@ -19,16 +19,27 @@ dev = [
     "databricks-connect>=16.4,<16.5",
     "ipykernel",
 ]
+# Dependências dos coletores que rodam FORA do Databricks (máquina local / GitHub Actions).
+# Ficam fora de [project.dependencies] para não irem para os jobs/pipelines no Databricks.
+ingest = [
+    "databricks-sdk",
+    "requests",
+    "yfinance",
+]
+
+[tool.uv]
+default-groups = ["dev", "ingest"]
 
 [project.scripts]
-main = "lakehouse_stocks_cvm.main:main"
+ingest-cvm = "lakehouse_stocks_cvm.ingestion.cvm:main"
+ingest-yfinance = "lakehouse_stocks_cvm.ingestion.yfinance_prices:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+packages = ["src/lakehouse_stocks_cvm"]
 
 [tool.ruff]
 line-length = 120

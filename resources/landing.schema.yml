@@ -1,0 +1,7 @@
+# Camada landing: Arquivos crus enviados pelos coletores externos, um Volume por fonte (cvm, yfinance).
+resources:
+  schemas:
+    landing:
+      catalog_name: ${var.catalog}
+      name: landing
+      comment: "Arquivos crus enviados pelos coletores externos, um Volume por fonte (cvm, yfinance)."

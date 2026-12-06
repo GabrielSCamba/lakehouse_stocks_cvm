@@ -1,0 +1,7 @@
+# Camada silver: Dados limpos, tipados e deduplicados, organizados por entidade (ex.: cvm_demonstracoes).
+resources:
+  schemas:
+    silver:
+      catalog_name: ${var.catalog}
+      name: silver
+      comment: "Dados limpos, tipados e deduplicados, organizados por entidade (ex.: cvm_demonstracoes)."

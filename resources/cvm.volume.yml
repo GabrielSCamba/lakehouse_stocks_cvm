@@ -1,0 +1,10 @@
+# Landing da fonte cvm: Arquivos crus da CVM (cadastro, DFP, ITR, FCA, FRE), extraídos dos ZIPs.
+# Os coletores (fora do Databricks) enviam os arquivos para /Volumes/<catálogo>/landing/cvm/
+resources:
+  volumes:
+    cvm:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.landing.name}
+      name: cvm
+      volume_type: MANAGED
+      comment: "Arquivos crus da CVM (cadastro, DFP, ITR, FCA, FRE), extraídos dos ZIPs."
