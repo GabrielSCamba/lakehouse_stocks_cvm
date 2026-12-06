@@ -7,35 +7,49 @@ bundle:
 include:
   - resources/*.yml
 
-# Variable declarations. These variables are assigned in the dev/prod targets below.
+# Não enviar para o workspace as pastas de ferramentas de IA/editor (só servem localmente).
+sync:
+  exclude:
+    - .ai-dev-kit/**
+    - .claude/**
+    - .github/skills/**
+    - .vscode/**
+
+# Convenção de nomes no Unity Catalog (catálogo.schema.objeto):
+#   catálogo = ambiente  -> dev, prod
+#   schema   = camada    -> landing, bronze, silver, gold
+#   objeto   = fonte (landing/bronze: dev.landing.cvm, dev.bronze.cvm_dfp_bpa_con),
+#              entidade (silver) ou assunto de negócio (gold)
+# Os catálogos dev e prod são criados uma única vez, fora do bundle (ver README),
+# para que um "bundle destroy" nunca apague um ambiente inteiro.
 variables:
   catalog:
-    description: The catalog to use
-  schema:
-    description: The schema to use
+    description: Catálogo do ambiente (dev ou prod)
 
 targets:
   dev:
-    # The default target uses 'mode: development' to create a development copy.
-    # - Deployed resources get prefixed with '[dev my_user_name]'
-    # - Any job schedules and triggers are paused by default.
+    # Sem 'mode: development' de propósito: esse modo prefixa tudo com o usuário
+    # (schema dev_gabriel_camba_landing) e não há como desligar só o prefixo. Aqui o catálogo dev
+    # já isola o ambiente, então os comportamentos de desenvolvimento são ligados um a um:
     # See also https://docs.databricks.com/dev-tools/bundles/deployment-modes.html.
-    mode: development
     default: true
+    presets:
+      trigger_pause_status: PAUSED   # agendamentos e gatilhos de jobs ficam pausados
+      pipelines_development: true    # pipelines rodam em modo desenvolvimento
+      tags:
+        ambiente: dev
     workspace:
-      host: https://dbc-8e49e8b0-c520.cloud.databricks.com?w=7474656571976493
+      host: https://dbc-23c6512a-c7d8.cloud.databricks.com
     variables:
-      catalog: workspace
-      schema: ${workspace.current_user.short_name}
+      catalog: dev
   prod:
     mode: production
     workspace:
-      host: https://dbc-8e49e8b0-c520.cloud.databricks.com?w=7474656571976493
+      host: https://dbc-23c6512a-c7d8.cloud.databricks.com
       # We explicitly deploy to /Workspace/Users/gabriel.camba@outlook.com to make sure we only have a single copy.
       root_path: /Workspace/Users/gabriel.camba@outlook.com/.bundle/${bundle.name}/${bundle.target}
     variables:
-      catalog: workspace
-      schema: prod
+      catalog: prod
     permissions:
       - user_name: gabriel.camba@outlook.com
         level: CAN_MANAGE

@@ -1,0 +1,21 @@
+# Pipeline do lakehouse (Lakeflow Spark Declarative Pipelines): landing -> bronze -> silver -> gold.
+# O schema padrão é o bronze; as camadas seguintes publicam com nome qualificado (silver.x, gold.x).
+resources:
+  pipelines:
+    lakehouse_etl:
+      name: lakehouse_etl_${bundle.target}
+      catalog: ${var.catalog}
+      schema: ${resources.schemas.bronze.name}
+      serverless: true
+      continuous: false  # roda sob demanda/agendado (os dados chegam em lotes diários/semanais)
+      photon: true
+      channel: CURRENT
+      root_path: ../src/pipelines/lakehouse_etl
+      libraries:
+        - glob:
+            include: ../src/pipelines/lakehouse_etl/**
+      configuration:
+        catalog: ${var.catalog}  # silver e gold publicam em <catálogo>.silver / <catálogo>.gold
+        landing_path: /Volumes/${var.catalog}/${resources.schemas.landing.name}
+      tags:
+        projeto: lakehouse_stocks_cvm

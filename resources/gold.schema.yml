@@ -1,0 +1,7 @@
+# Camada gold: Tabelas de negócio que cruzam as fontes (ex.: indicadores_empresa).
+resources:
+  schemas:
+    gold:
+      catalog_name: ${var.catalog}
+      name: gold
+      comment: "Tabelas de negócio que cruzam as fontes (ex.: indicadores_empresa)."

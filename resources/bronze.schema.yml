@@ -1,0 +1,7 @@
+# Camada bronze: Dados como vieram da fonte, em tabelas. Uma tabela por arquivo de origem (ex.: cvm_dfp_bpa_con).
+resources:
+  schemas:
+    bronze:
+      catalog_name: ${var.catalog}
+      name: bronze
+      comment: "Dados como vieram da fonte, em tabelas. Uma tabela por arquivo de origem (ex.: cvm_dfp_bpa_con)."

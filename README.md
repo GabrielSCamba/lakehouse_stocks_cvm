@@ -27,6 +27,105 @@ If you're developing with an IDE, dependencies for this project should be instal
 *  Run `uv sync --dev` to install the project's dependencies.
 
 
+## Organização no Unity Catalog
+
+Os nomes seguem `catálogo.schema.objeto`:
+
+| Nível | Separa | Valores |
+|---|---|---|
+| Catálogo | Ambiente | `dev`, `prod` |
+| Schema | Camada | `landing`, `bronze`, `silver`, `gold` |
+| Objeto | Fonte (landing/bronze), entidade (silver) ou assunto de negócio (gold) | `dev.landing.cvm`, `dev.bronze.cvm_dfp_bpa_con`, `dev.silver.cvm_demonstracoes`, `dev.gold.indicadores_empresa` |
+
+Os schemas e Volumes são criados pelo bundle (`resources/`). Os catálogos `dev` e `prod` são
+criados uma única vez, fora do bundle, para que um `bundle destroy` nunca apague um ambiente.
+Na Free Edition isso precisa ser feito por SQL (a API/CLI exige um storage location):
+
+```sql
+CREATE CATALOG IF NOT EXISTS dev;
+CREATE CATALOG IF NOT EXISTS prod;
+```
+
+O target `dev` não usa `mode: development`, porque esse modo prefixa os schemas com o usuário
+(`dev_gabriel_camba_landing`). Os comportamentos de desenvolvimento (agendamentos pausados,
+pipelines em modo development) são ligados por `presets` no `databricks.yml`.
+
+## Coleta de dados (fora do Databricks)
+
+A Free Edition bloqueia acesso à internet a partir do Databricks. Por isso a coleta roda
+**fora** dele (na máquina local ou, futuramente, no GitHub Actions): os scripts baixam os dados
+e enviam os arquivos crus para o Volume de landing de cada fonte. Daí em diante o processamento é no Databricks.
+
+```
+CVM (dados.cvm.gov.br) ──► uv run ingest-cvm      ──► /Volumes/<dev|prod>/landing/cvm/
+Yahoo (yfinance)       ──► uv run ingest-yfinance ──► /Volumes/<dev|prod>/landing/yfinance/
+```
+
+Crie os schemas e Volumes antes da primeira coleta com `databricks bundle deploy`.
+
+| Comando | O que faz |
+|---|---|
+| `uv run ingest-cvm` | Cadastro de companhias + DFP, ITR, FCA e FRE do ano anterior e do atual |
+| `uv run ingest-cvm --datasets dfp itr --years 2010-2026` | Carga histórica |
+| `uv run ingest-yfinance daily` | Cotações diárias dos últimos 7 dias de todos os tickers do FCA |
+| `uv run ingest-yfinance daily --start 2010-01-01` | Histórico diário completo |
+| `uv run ingest-yfinance intraday --interval 15m` | Barras de 15 min do dia |
+
+Opções comuns: `--target prod`, `--tickers PETR4 VALE3`, `--workers 8`, `--force`, `-v`. Veja `--help`.
+
+* A lista de tickers vem do FCA da CVM (`valor_mobiliario`): ações e units ativas na B3.
+* Os ZIPs da CVM são extraídos e cada CSV vai para `<conjunto>/<tabela>/ano=<ano>/` no Volume `cvm`,
+  com a versão (Last-Modified da CVM) no nome. Reexecutar não reenvia o que não mudou.
+* Os CSVs da CVM usam `;` e codificação latin-1 e são enviados compactados (`.csv.gz`, ~30x menores),
+  porque o gargalo é o upload da conexão local. O Spark lê `.csv.gz` direto. Cotações vão em JSON Lines.
+* Os envios são paralelos (`--workers`, padrão 4). Referência: DFP+ITR+FCA+FRE de 2025–2026 em ~1,5 min.
+* Autenticação: a mesma do Databricks CLI (perfil padrão), ou `DATABRICKS_HOST` + `DATABRICKS_TOKEN`.
+
+## Pipeline (bronze → silver → gold)
+
+O pipeline `lakehouse_etl` ([resources/lakehouse_etl.pipeline.yml](resources/lakehouse_etl.pipeline.yml),
+código em [src/pipelines/lakehouse_etl/](src/pipelines/lakehouse_etl/)) é um Lakeflow Declarative
+Pipeline serverless que processa os Volumes de landing.
+
+```
+databricks bundle deploy
+databricks bundle run lakehouse_etl          # incremental: só lê arquivos novos
+```
+
+**Bronze** (`<catálogo>.bronze`): uma streaming table por tabela de origem, via Auto Loader.
+
+| Origem no Volume | Tabela bronze |
+|---|---|
+| `cvm/<conjunto>/<tabela>/ano=*/…csv.gz` | `cvm_<conjunto>_<tabela>` (ex.: `cvm_dfp_bpa_con`, `cvm_fca_valor_mobiliario`) |
+| `yfinance/prices_<intervalo>/date=*/…jsonl` | `yfinance_prices_<intervalo>` (ex.: `yfinance_prices_1d`) |
+
+* Só as tabelas usadas pelo projeto viram bronze (lista `BRONZE_TABLES` em
+  [bronze/cvm.py](src/pipelines/lakehouse_etl/bronze/cvm.py)): cadastro; DFP/ITR (balanços, DRE, fluxo de caixa,
+  composição do capital); FCA (valores mobiliários, dados gerais); FRE (dividendos, posição acionária).
+  As demais continuam na landing. Motivo: a Free Edition limita a 100 tabelas por schema e 500 na conta, e cada
+  streaming table conta 2 (a tabela + a materialização interna). Para trazer outra, inclua-a na lista e faça o deploy.
+* Tirar uma tabela da lista não a apaga: o pipeline só a deixa inativa. Apague com `DROP TABLE`.
+
+**Silver** (`<catálogo>.silver`): materialized views limpas, tipadas e sem duplicatas
+([src/pipelines/lakehouse_etl/silver/](src/pipelines/lakehouse_etl/silver/)).
+
+| Tabela | Grão | Conteúdo |
+|---|---|---|
+| `cvm_demonstracoes` | empresa x documento x período x conta | BPA, BPP, DRE, DFC (DFP + ITR, consolidado e individual), valor em reais |
+| `cvm_composicao_capital` | empresa x documento | quantidade de ações (ordinárias, preferenciais, tesouraria) |
+| `cvm_companhias` | empresa (CNPJ) | cadastro, setor, atividade, segmento de listagem, tickers ativos na B3 |
+| `cotacoes_diarias` | ticker x dia | OHLC, fechamento ajustado, volume, dividendos, desdobramentos |
+
+* Versões: fica a republicação mais recente de cada ano da CVM e, nela, a versão mais recente de cada documento.
+* Só o período do documento (`ORDEM_EXERC = 'ÚLTIMO'`); no ITR, DRE e DFC trazem o trimestre e o acumulado do
+  ano, distinguidos pela coluna `meses` (3 = trimestre; 6, 9 ou 12 = acumulado).
+* Linhas idênticas repetidas nos arquivos da CVM são removidas; valores com `ESCALA_MOEDA = MIL` são multiplicados por 1000.
+* Cotações: fica a coleta mais recente de cada ticker x dia.
+* CVM: todas as colunas como STRING, como a CVM publica; a tipagem fica na silver.
+* Nada é deduplicado na bronze: cada republicação da CVM e cada coleta do yfinance entram de novo.
+  As colunas de controle (`_versao`, `_ano`, `_arquivo`, `_ingerido_em`; `collected_at` no yfinance)
+  permitem à silver ficar só com a versão mais recente.
+
 # Using this project using the CLI
 
 The Databricks workspace and IDE extensions provide a graphical interface for working

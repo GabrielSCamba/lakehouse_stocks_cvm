@@ -8,3 +8,6 @@ scratch/**
 !scratch/README.md
 **/explorations/**
 **/!explorations/README.md
+
+# Arquivos de sinal gerados por hooks de notificação do Claude Code (caminho mal resolvido no Windows)
+C*claude-notify-signals*

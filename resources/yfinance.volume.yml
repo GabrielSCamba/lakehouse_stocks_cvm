@@ -1,0 +1,10 @@
+# Landing da fonte yfinance: Cotações de ações da B3 coletadas via yfinance (JSON Lines).
+# Os coletores (fora do Databricks) enviam os arquivos para /Volumes/<catálogo>/landing/yfinance/
+resources:
+  volumes:
+    yfinance:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.landing.name}
+      name: yfinance
+      volume_type: MANAGED
+      comment: "Cotações de ações da B3 coletadas via yfinance (JSON Lines)."
