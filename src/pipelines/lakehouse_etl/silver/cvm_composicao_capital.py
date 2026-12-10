@@ -34,6 +34,18 @@ def _read(fonte: str) -> DataFrame:
     ),
     cluster_by=["cnpj", "dt_refer"],
 )
+@dp.expect_all_or_fail(
+    {
+        "chaves_preenchidas": "cnpj IS NOT NULL AND dt_refer IS NOT NULL",
+    }
+)
+@dp.expect_all(
+    {
+        "acoes_nao_negativas": "qt_acoes_ordinarias >= 0 AND qt_acoes_preferenciais >= 0",
+        "total_igual_on_mais_pn": "qt_acoes_total = qt_acoes_ordinarias + qt_acoes_preferenciais",
+        "tesouraria_menor_que_total": "qt_tesouraria_total <= qt_acoes_total",
+    }
+)
 def cvm_composicao_capital() -> DataFrame:
     df = reduce(DataFrame.unionByName, [_read("dfp"), _read("itr")])
     doc = Window.partitionBy("fonte", "CNPJ_CIA", "DT_REFER").orderBy(F.col("VERSAO").cast("int").desc())

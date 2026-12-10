@@ -42,6 +42,8 @@ def _define_table(folder: str) -> None:
         comment=f"Cotações B3 via yfinance ({folder}), JSON bruto de todas as coletas. Origem: {source}",
         table_properties={"fonte": "yfinance"},
     )
+    # Campo fora do schema (o Yahoo mudou o formato?) vai para _rescued_data: só alerta, não descarta.
+    @dp.expect("schema_esperado", "_rescued_data IS NULL")
     def _bronze() -> DataFrame:
         return (
             spark.readStream.format("cloudFiles")  # noqa: F821

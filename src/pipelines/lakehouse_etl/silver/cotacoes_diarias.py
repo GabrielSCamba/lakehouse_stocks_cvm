@@ -22,6 +22,20 @@ CATALOG = spark.conf.get("catalog")  # noqa: F821  (spark é injetado pelo pipel
     ),
     cluster_by=["ticker", "data"],
 )
+@dp.expect_all_or_fail(
+    {
+        "chaves_preenchidas": "ticker IS NOT NULL AND data IS NOT NULL",
+    }
+)
+@dp.expect_all(
+    {
+        "preco_positivo": "fechamento > 0",
+        "maxima_maior_que_minima": "maxima >= minima",
+        "fechamento_dentro_do_dia": "fechamento BETWEEN minima * 0.99 AND maxima * 1.01",
+        "volume_nao_negativo": "volume >= 0",
+        "data_valida": "data BETWEEN '2000-01-01' AND current_date()",
+    }
+)
 def cotacoes_diarias() -> DataFrame:
     df = spark.read.table("yfinance_prices_1d").withColumn(  # noqa: F821
         "coletado_em", F.to_timestamp("collected_at")

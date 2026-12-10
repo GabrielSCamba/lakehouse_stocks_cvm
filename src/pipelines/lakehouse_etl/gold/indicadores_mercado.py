@@ -111,6 +111,19 @@ def _razao(num: Column, den: Column) -> Column:
     ),
     cluster_by=["ticker", "data"],
 )
+@dp.expect_all_or_fail(
+    {
+        "chaves_preenchidas": "ticker IS NOT NULL AND data IS NOT NULL AND cnpj IS NOT NULL",
+        "classe_valida": "classe IN ('ON', 'PN', 'UNIT')",
+    }
+)
+@dp.expect_all(
+    {
+        "valor_mercado_plausivel": "valor_mercado IS NULL OR valor_mercado BETWEEN 1e6 AND 3e12",
+        "p_vp_plausivel": "p_vp IS NULL OR p_vp >= 0.02",
+        "dividend_yield_plausivel": "dividend_yield_12m IS NULL OR dividend_yield_12m BETWEEN 0 AND 1",
+    }
+)
 def indicadores_mercado() -> DataFrame:
     cot = _cotacoes()
     fund = _fundamentos_vigentes()

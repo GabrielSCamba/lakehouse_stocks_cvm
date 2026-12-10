@@ -147,6 +147,38 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
 * Limitação conhecida: algumas empresas publicavam o lucro por lote de mil ações; para elas, antes de 2020, o
   valor de mercado sai cerca de 1000x menor (≈1,5% das linhas, P/VP < 0,02).
 
+## Qualidade dos dados (expectations)
+
+Cada tabela da silver e da gold declara regras de qualidade com os decoradores de expectations do
+pipeline, logo acima da função que define a tabela. O pipeline confere toda linha a cada atualização
+e registra quantas violaram cada regra. Há dois níveis:
+
+* `@dp.expect_all_or_fail`: **invariantes**, que só quebram se o código tiver um bug. Exemplos:
+  chaves preenchidas, CNPJ no formato certo, balanço divulgado depois do fim do trimestre.
+  Uma violação **interrompe a atualização** e as tabelas ficam como estavam.
+* `@dp.expect_all`: **alertas** de dados suspeitos, quase sempre erros das fontes. Exemplos:
+  valor de mercado fora de R$ 1 mi a R$ 3 tri, dividend yield acima de 100%, máxima menor que a
+  mínima. As linhas são mantidas e só contadas.
+
+Nenhuma regra descarta linhas: um número estranho visível é melhor que um sumido sem explicação.
+
+Para ver os resultados:
+* no fim do `uv run run-pipeline`, que mostra cada regra com o total de violações. No GitHub Actions,
+  as violadas também aparecem como avisos no resumo da execução;
+* no Databricks, em *Jobs & Pipelines → lakehouse_etl_dev → tabela → Data quality*.
+
+Violações conhecidas em 10/12/2026 (todas de origem, nenhuma do código):
+
+| Regra | Linhas | Causa |
+|---|---|---|
+| `valor_mercado_plausivel`, `p_vp_plausivel` | ~1% | LPA publicado por lote de mil ações antes de 2020; AZUL3/AZUL4 entre abr e ago/2026: a CVM declarou 54,7 trilhões de ações no ITR do 1º tri e o Yahoo não ajustou o grupamento de 09/04 |
+| `dividend_yield_plausivel` | 0,5% (14 tickers) | proventos incoerentes no Yahoo para ações quase sem negociação (MMAQ3, por exemplo) |
+| `margem_liquida_plausivel`, `roe_plausivel` | ~2% | empresas com receita ou patrimônio quase zero (holdings, empresas em recuperação) |
+| `meses_padrao` | 0,1% | exercícios com duração fora do padrão (empresas recém-abertas ou que mudaram o fim do exercício) |
+| `total_igual_on_mais_pn`, `maxima_maior_que_minima` e outras | poucas dezenas | erros pontuais das fontes |
+
+Uma regra que passe a ter muito mais violações de uma atualização para outra merece investigação.
+
 ## Atualização automática (GitHub Actions)
 
 [.github/workflows/atualizacao.yml](.github/workflows/atualizacao.yml) coleta os dados e roda o pipeline:

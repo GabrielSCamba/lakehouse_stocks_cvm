@@ -94,3 +94,24 @@ def test_pipeline_name_matches_bundle():
     yml = (Path(__file__).parents[1] / "resources" / "lakehouse_etl.pipeline.yml").read_text(encoding="utf-8")
     assert "name: lakehouse_etl_${bundle.target}" in yml
     assert pipeline_name("dev") == "lakehouse_etl_dev"
+
+
+def test_parse_quality_keeps_latest_measure_of_this_update():
+    from lakehouse_stocks_cvm.pipeline_run import Expectation, parse_quality
+
+    def ev(update, exps):
+        return {"origin": {"update_id": update}, "details": {"flow_progress": {"data_quality": {"expectations": exps}}}}
+
+    def exp(name, passed, failed):
+        return {"dataset": "dev.gold.t", "name": name, "passed_records": passed, "failed_records": failed}
+
+    events = [  # do mais novo para o mais antigo, como a API devolve
+        ev("u2", [exp("regra_a", 90, 10)]),
+        {"origin": {"update_id": "u2"}, "details": {"flow_progress": {"status": "RUNNING"}}},
+        ev("u2", [exp("regra_a", 1, 1), exp("regra_b", 5, 0)]),
+        ev("u1", [exp("regra_c", 1, 99)]),  # outra atualização: ignorada
+    ]
+    assert parse_quality(events, "u2") == [
+        Expectation("dev.gold.t", "regra_a", 90, 10),
+        Expectation("dev.gold.t", "regra_b", 5, 0),
+    ]

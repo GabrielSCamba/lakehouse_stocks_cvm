@@ -8,6 +8,10 @@ Usado pelo GitHub Actions depois das coletas, e também à mão:
 Encontra o pipeline pelo nome que o bundle dá a ele (resources/lakehouse_etl.pipeline.yml:
 lakehouse_etl_<target>), e não pelo estado de deploy do bundle: assim funciona com qualquer usuário
 ou service principal que tenha permissão no pipeline. Sai com erro se a atualização falhar.
+
+No fim, mostra o resultado das expectations (regras de qualidade de dados) de cada tabela, lido do
+log de eventos do pipeline. Regras violadas viram avisos; no GitHub Actions, também anotações
+(::warning::) que aparecem no resumo da execução.
 """
 
 from __future__ import annotations
@@ -16,8 +20,10 @@ import argparse
 import logging
 import os
 import time
+from dataclasses import dataclass
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import DatabricksError
 from databricks.sdk.service.pipelines import UpdateInfoState
 
 from .ingestion.volume import TARGET_CATALOGS, setup_logging
@@ -41,7 +47,9 @@ def find_pipeline_id(w: WorkspaceClient, name: str) -> str:
     return matches[0].pipeline_id
 
 
-def run(w: WorkspaceClient, pipeline_id: str, full_refresh: bool = False, poll_seconds: int = 20) -> UpdateInfoState:
+def run(
+    w: WorkspaceClient, pipeline_id: str, full_refresh: bool = False, poll_seconds: int = 20
+) -> tuple[UpdateInfoState, str]:
     update_id = w.pipelines.start_update(pipeline_id, full_refresh=full_refresh).update_id
     host = w.config.host.rstrip("/")
     log.info("atualização iniciada: %s/#joblist/pipelines/%s/updates/%s", host, pipeline_id, update_id)
@@ -52,8 +60,71 @@ def run(w: WorkspaceClient, pipeline_id: str, full_refresh: bool = False, poll_s
             log.info("estado: %s", state.value if state else "?")
             last = state
         if state in FINAL_STATES:
-            return state
+            return state, update_id
         time.sleep(poll_seconds)
+
+
+@dataclass(frozen=True)
+class Expectation:
+    dataset: str
+    name: str
+    passed: int
+    failed: int
+
+
+def parse_quality(events: list[dict], update_id: str) -> list[Expectation]:
+    """Extrai das mensagens flow_progress do log de eventos o resultado de cada expectation.
+
+    Fica com a última medição de cada (tabela, regra) nesta atualização; os eventos vêm do mais
+    novo para o mais antigo.
+    """
+    found: dict[tuple[str, str], Expectation] = {}
+    for event in events:
+        if event.get("origin", {}).get("update_id") != update_id:
+            continue
+        dq = (event.get("details") or {}).get("flow_progress", {}).get("data_quality") or {}
+        for exp in dq.get("expectations") or []:
+            key = (exp.get("dataset", ""), exp.get("name", ""))
+            found.setdefault(
+                key, Expectation(key[0], key[1], int(exp.get("passed_records", 0)), int(exp.get("failed_records", 0)))
+            )
+    return sorted(found.values(), key=lambda e: (e.dataset, e.name))
+
+
+def fetch_events(w: WorkspaceClient, pipeline_id: str, update_id: str, max_pages: int = 20) -> list[dict]:
+    """Eventos desta atualização. A API devolve do mais novo para o mais antigo: para ao passar dela."""
+    events: list[dict] = []
+    query: dict = {"max_results": 250}
+    for _ in range(max_pages):
+        page = w.api_client.do("GET", f"/api/2.0/pipelines/{pipeline_id}/events", query=query)
+        batch = page.get("events", [])
+        events.extend(batch)
+        reached_older = any(e.get("origin", {}).get("update_id") not in (None, update_id) for e in batch)
+        if reached_older or not page.get("next_page_token"):
+            break
+        query = {"page_token": page["next_page_token"]}
+    return events
+
+
+def report_quality(expectations: list[Expectation]) -> int:
+    """Escreve o resumo no log e devolve quantas regras tiveram violações."""
+    if not expectations:
+        log.info("qualidade: nenhuma tabela recalculada com expectations nesta atualização")
+        return 0
+    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    violated = 0
+    log.info("qualidade dos dados (%d regras):", len(expectations))
+    for e in expectations:
+        total = e.passed + e.failed
+        if e.failed:
+            violated += 1
+            pct = 100 * e.failed / total if total else 0
+            log.warning("  %-40s %-28s %d de %d linhas violam (%.2f%%)", e.dataset, e.name, e.failed, total, pct)
+            if in_actions:
+                print(f"::warning title=Qualidade {e.dataset}::{e.name}: {e.failed} de {total} linhas ({pct:.2f}%)")
+        else:
+            log.info("  %-40s %-28s ok (%d linhas)", e.dataset, e.name, total)
+    return violated
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -73,7 +144,16 @@ def main(argv: list[str] | None = None) -> None:
     name = pipeline_name(args.target)
     pipeline_id = find_pipeline_id(w, name)
     log.info("pipeline %s (%s)", name, pipeline_id)
-    state = run(w, pipeline_id, full_refresh=args.full_refresh)
+    state, update_id = run(w, pipeline_id, full_refresh=args.full_refresh)
+    try:
+        report_quality(parse_quality(fetch_events(w, pipeline_id, update_id), update_id))
+    except (
+        DatabricksError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as exc:  # o resumo é informativo: não deve mascarar o resultado do pipeline
+        log.warning("não foi possível ler as métricas de qualidade: %s", exc)
     if state != UpdateInfoState.COMPLETED:
         raise SystemExit(f"Atualização do pipeline terminou como {state.value}")
     log.info("concluído")
