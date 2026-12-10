@@ -1,0 +1,74 @@
+# Atualização automática do lakehouse: coleta os dados (fora do Databricks, que na Free Edition não
+# acessa a internet), envia para os Volumes de landing e roda o pipeline bronze -> silver -> gold.
+#
+# Agenda (UTC; Brasília = UTC-3):
+#   cotações: segunda a sexta, 22:30 UTC (19:30 em Brasília, depois do fechamento da B3)
+#   CVM:      sábado, 10:00 UTC (a CVM republica os arquivos ao longo da semana)
+# Também pode ser disparado à mão em Actions > "Atualização do lakehouse" > Run workflow.
+#
+# Configuração no GitHub (Settings > Secrets and variables > Actions):
+#   secret   DATABRICKS_HOST    URL do workspace (https://dbc-....cloud.databricks.com)
+#   secret   DATABRICKS_TOKEN   token de acesso pessoal (PAT) do Databricks
+#            (ou, com service principal: DATABRICKS_CLIENT_ID e DATABRICKS_CLIENT_SECRET no lugar do token)
+#   variable LAKEHOUSE_TARGET   dev ou prod (padrão: dev)
+name: Atualização do lakehouse
+
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"  # cotações
+    - cron: "0 10 * * 6"     # CVM
+  workflow_dispatch:
+    inputs:
+      fontes:
+        description: "O que coletar antes de rodar o pipeline"
+        type: choice
+        options: [cotacoes, cvm, ambas, nenhuma]
+        default: ambas
+      target:
+        description: "Ambiente (dev ou prod)"
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+# Nunca duas atualizações ao mesmo tempo no mesmo ambiente: a segunda espera a primeira.
+concurrency:
+  group: atualizacao-${{ inputs.target || vars.LAKEHOUSE_TARGET || 'dev' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LAKEHOUSE_TARGET: ${{ inputs.target || vars.LAKEHOUSE_TARGET || 'dev' }}
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      # O que coletar: entrada manual ou, no agendamento, pelo horário que disparou.
+      COLETAR_COTACOES: ${{ inputs.fontes == 'cotacoes' || inputs.fontes == 'ambas' || github.event.schedule == '30 22 * * 1-5' }}
+      COLETAR_CVM: ${{ inputs.fontes == 'cvm' || inputs.fontes == 'ambas' || github.event.schedule == '0 10 * * 6' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # Só as dependências dos coletores (o grupo dev traz o Databricks Connect, desnecessário aqui).
+      - name: Instalar dependências
+        run: uv sync --frozen --no-default-groups --group ingest
+
+      - name: Coletar CVM
+        if: env.COLETAR_CVM == 'true'
+        run: uv run --no-sync ingest-cvm
+
+      - name: Coletar cotações
+        if: env.COLETAR_COTACOES == 'true'
+        run: uv run --no-sync ingest-yfinance daily
+
+      - name: Rodar pipeline (bronze -> silver -> gold)
+        run: uv run --no-sync run-pipeline

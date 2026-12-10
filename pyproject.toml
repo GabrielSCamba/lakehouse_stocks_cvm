@@ -33,6 +33,7 @@ default-groups = ["dev", "ingest"]
 [project.scripts]
 ingest-cvm = "lakehouse_stocks_cvm.ingestion.cvm:main"
 ingest-yfinance = "lakehouse_stocks_cvm.ingestion.yfinance_prices:main"
+run-pipeline = "lakehouse_stocks_cvm.pipeline_run:main"
 
 [build-system]
 requires = ["hatchling"]

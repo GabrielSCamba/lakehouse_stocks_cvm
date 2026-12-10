@@ -1,41 +1,56 @@
-"""This file configures pytest, initializes Databricks Connect, and provides fixtures for Spark and loading test data."""
+"""Configuração do pytest e fixtures de Spark (Databricks Connect) e de dados de teste.
 
-import os, sys, pathlib
-from contextlib import contextmanager
+A sessão Spark é criada só quando um teste pede a fixture `spark` (ou `load_fixture`). Testes de
+funções puras, como os dos coletores, rodam sem Databricks, sem login e sem rede.
+"""
+
+import csv
+import json
+import os
+import pathlib
+import sys
+
+import pytest
 
 
-try:
-    from databricks.connect import DatabricksSession
+def _enable_fallback_compute() -> None:
+    """Usa computação serverless quando nenhum cluster foi configurado."""
     from databricks.sdk import WorkspaceClient
-    from pyspark.sql import SparkSession
-    import pytest
-    import json
-    import csv
-    import os
-except ImportError:
-    raise ImportError(
-        "Test dependencies not found.\n\nRun tests using 'uv run pytest'. See http://docs.astral.sh/uv to learn more about uv."
-    )
+
+    conf = WorkspaceClient().config
+    if conf.serverless_compute_id or conf.cluster_id or os.environ.get("SPARK_REMOTE"):
+        return
+    url = "https://docs.databricks.com/dev-tools/databricks-connect/cluster-config"
+    print("no compute specified, falling back to serverless compute", file=sys.stderr)
+    print(f"  see {url} for manual configuration", file=sys.stderr)
+    os.environ["DATABRICKS_SERVERLESS_COMPUTE_ID"] = "auto"
 
 
-@pytest.fixture()
-def spark() -> SparkSession:
-    """Provide a SparkSession fixture for tests.
+@pytest.fixture(scope="session")
+def spark():
+    """SparkSession remota (Databricks Connect), criada na primeira vez que um teste a pede.
 
-    Minimal example:
+    Exemplo:
         def test_uses_spark(spark):
             df = spark.createDataFrame([(1,)], ["x"])
             assert df.count() == 1
     """
-    return DatabricksSession.builder.getOrCreate()
+    try:
+        from databricks.connect import DatabricksSession
+    except ImportError:
+        pytest.skip("Databricks Connect não instalado (uv sync com o grupo dev)")
+    _enable_fallback_compute()
+    builder = DatabricksSession.builder
+    if hasattr(builder, "validateSession"):
+        builder = builder.validateSession()
+    return builder.getOrCreate()
 
 
 @pytest.fixture()
-def load_fixture(spark: SparkSession):
-    """Provide a callable to load JSON or CSV from fixtures/ directory.
+def load_fixture(spark):
+    """Carrega um JSON ou CSV da pasta fixtures/ como DataFrame.
 
-    Example usage:
-
+    Exemplo:
         def test_using_fixture(load_fixture):
             data = load_fixture("my_data.json")
             assert data.count() >= 1
@@ -45,50 +60,10 @@ def load_fixture(spark: SparkSession):
         path = pathlib.Path(__file__).parent.parent / "fixtures" / filename
         suffix = path.suffix.lower()
         if suffix == ".json":
-            rows = json.loads(path.read_text())
-            return spark.createDataFrame(rows)
+            return spark.createDataFrame(json.loads(path.read_text()))
         if suffix == ".csv":
             with path.open(newline="") as f:
-                rows = list(csv.DictReader(f))
-            return spark.createDataFrame(rows)
+                return spark.createDataFrame(list(csv.DictReader(f)))
         raise ValueError(f"Unsupported fixture type for: {filename}")
 
     return _loader
-
-
-def _enable_fallback_compute():
-    """Enable serverless compute if no compute is specified."""
-    conf = WorkspaceClient().config
-    if conf.serverless_compute_id or conf.cluster_id or os.environ.get("SPARK_REMOTE"):
-        return
-
-    url = "https://docs.databricks.com/dev-tools/databricks-connect/cluster-config"
-    print("☁️ no compute specified, falling back to serverless compute", file=sys.stderr)
-    print(f"  see {url} for manual configuration", file=sys.stdout)
-
-    os.environ["DATABRICKS_SERVERLESS_COMPUTE_ID"] = "auto"
-
-
-@contextmanager
-def _allow_stderr_output(config: pytest.Config):
-    """Temporarily disable pytest output capture."""
-    capman = config.pluginmanager.get_plugin("capturemanager")
-    if capman:
-        with capman.global_and_fixture_disabled():
-            yield
-    else:
-        yield
-
-
-def pytest_configure(config: pytest.Config):
-    """Configure pytest session."""
-    with _allow_stderr_output(config):
-        _enable_fallback_compute()
-
-        # Initialize Spark session eagerly, so it is available even when
-        # SparkSession.builder.getOrCreate() is used. For DB Connect 15+,
-        # we validate version compatibility with the remote cluster.
-        if hasattr(DatabricksSession.builder, "validateSession"):
-            DatabricksSession.builder.validateSession().getOrCreate()
-        else:
-            DatabricksSession.builder.getOrCreate()

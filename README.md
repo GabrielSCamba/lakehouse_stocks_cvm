@@ -105,6 +105,10 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
   As demais continuam na landing. Motivo: a Free Edition limita a 100 tabelas por schema e 500 na conta, e cada
   streaming table conta 2 (a tabela + a materialização interna). Para trazer outra, inclua-a na lista e faça o deploy.
 * Tirar uma tabela da lista não a apaga: o pipeline só a deixa inativa. Apague com `DROP TABLE`.
+* CVM: todas as colunas como STRING, como a CVM publica; a tipagem fica na silver.
+* Nada é deduplicado na bronze: cada republicação da CVM e cada coleta do yfinance entram de novo.
+  As colunas de controle (`_versao`, `_ano`, `_arquivo`, `_ingerido_em`; `collected_at` no yfinance)
+  permitem à silver ficar só com a versão mais recente.
 
 **Silver** (`<catálogo>.silver`): materialized views limpas, tipadas e sem duplicatas
 ([src/pipelines/lakehouse_etl/silver/](src/pipelines/lakehouse_etl/silver/)).
@@ -142,10 +146,28 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
   posteriores (o Yahoo ajusta o histórico; a CVM informa as ações da época).
 * Limitação conhecida: algumas empresas publicavam o lucro por lote de mil ações; para elas, antes de 2020, o
   valor de mercado sai cerca de 1000x menor (≈1,5% das linhas, P/VP < 0,02).
-* CVM: todas as colunas como STRING, como a CVM publica; a tipagem fica na silver.
-* Nada é deduplicado na bronze: cada republicação da CVM e cada coleta do yfinance entram de novo.
-  As colunas de controle (`_versao`, `_ano`, `_arquivo`, `_ingerido_em`; `collected_at` no yfinance)
-  permitem à silver ficar só com a versão mais recente.
+
+## Atualização automática (GitHub Actions)
+
+[.github/workflows/atualizacao.yml](.github/workflows/atualizacao.yml) coleta os dados e roda o pipeline:
+
+| Quando (horário de Brasília) | O que faz |
+|---|---|
+| segunda a sexta, 19:30 | cotações dos últimos 7 dias + pipeline |
+| sábado, 07:00 | CVM (cadastro + DFP, ITR, FCA, FRE do ano anterior e do atual) + pipeline |
+| à mão (Actions > Run workflow) | escolhe as fontes e o ambiente |
+
+Configuração em *Settings > Secrets and variables > Actions*:
+
+* secrets `DATABRICKS_HOST` e `DATABRICKS_TOKEN` (ou `DATABRICKS_CLIENT_ID` + `DATABRICKS_CLIENT_SECRET`,
+  de um service principal);
+* variável `LAKEHOUSE_TARGET` (`dev` ou `prod`; padrão `dev`).
+
+O pipeline é disparado por `uv run run-pipeline [--target prod]`, que acha o pipeline pelo nome
+(`lakehouse_etl_<alvo>`) e espera a atualização terminar; também serve para rodar à mão.
+
+[.github/workflows/testes.yml](.github/workflows/testes.yml) roda ruff e pytest a cada push e pull request.
+Os testes não acessam o Databricks (a sessão Spark do `conftest.py` só é criada se um teste pedir a fixture `spark`).
 
 # Using this project using the CLI
 
