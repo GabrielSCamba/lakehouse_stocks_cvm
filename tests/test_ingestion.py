@@ -84,3 +84,13 @@ def test_gzip_stream_roundtrip_and_deterministic():
     assert gzip.decompress(a) == data
     assert a == b  # mesmo conteúdo -> mesmos bytes
     assert len(a) < len(data) / 10
+
+
+def test_pipeline_name_matches_bundle():
+    from pathlib import Path
+
+    from lakehouse_stocks_cvm.pipeline_run import pipeline_name
+
+    yml = (Path(__file__).parents[1] / "resources" / "lakehouse_etl.pipeline.yml").read_text(encoding="utf-8")
+    assert "name: lakehouse_etl_${bundle.target}" in yml
+    assert pipeline_name("dev") == "lakehouse_etl_dev"
