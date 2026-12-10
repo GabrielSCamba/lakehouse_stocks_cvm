@@ -121,6 +121,27 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
   ano, distinguidos pela coluna `meses` (3 = trimestre; 6, 9 ou 12 = acumulado).
 * Linhas idênticas repetidas nos arquivos da CVM são removidas; valores com `ESCALA_MOEDA = MIL` são multiplicados por 1000.
 * Cotações: fica a coleta mais recente de cada ticker x dia.
+
+**Gold** (`<catálogo>.gold`): indicadores prontos para análise
+([src/pipelines/lakehouse_etl/gold/](src/pipelines/lakehouse_etl/gold/)).
+
+| Tabela | Grão | Conteúdo |
+|---|---|---|
+| `indicadores_empresa` | empresa x trimestre | receita, lucro bruto, EBIT, lucro (trimestre e 12 meses), caixa, dívida, patrimônio, ações, margens, ROE, LPA, VPA |
+| `indicadores_mercado` | ticker x dia | fechamento, volume, dividend yield 12m, valor de mercado, P/L, P/VP, EV/EBIT |
+
+* Contas pelo código onde ele é padrão e pela descrição onde muda entre setores (lucro: 3.09 em bancos, 3.11 nas
+  demais). Bancos e seguradoras (`financeira = true`) não têm margens, EBIT nem dívida.
+* 4º trimestre = ano (DFP) − 9 meses (ITR). Últimos 12 meses = soma de 4 trimestres consecutivos.
+* Sem olhar o futuro: em cada dia vale o último trimestre já divulgado (`data_disponivel` = fim do trimestre +
+  45 dias no ITR, 90 no DFP).
+* Ações: a composição do capital da CVM só existe a partir de 2020 e vem ora em unidades, ora em milhares,
+  sem indicação; a escala é descoberta pelo lucro por ação (lucro ÷ LPA). Antes de 2020 a quantidade é
+  estimada por lucro ÷ LPA (`acoes_estimadas = true`).
+* Valor de mercado = ações ON × preço ON + ações PN × preço PN, com o preço "desajustado" pelos desdobramentos
+  posteriores (o Yahoo ajusta o histórico; a CVM informa as ações da época).
+* Limitação conhecida: algumas empresas publicavam o lucro por lote de mil ações; para elas, antes de 2020, o
+  valor de mercado sai cerca de 1000x menor (≈1,5% das linhas, P/VP < 0,02).
 * CVM: todas as colunas como STRING, como a CVM publica; a tipagem fica na silver.
 * Nada é deduplicado na bronze: cada republicação da CVM e cada coleta do yfinance entram de novo.
   As colunas de controle (`_versao`, `_ano`, `_arquivo`, `_ingerido_em`; `collected_at` no yfinance)

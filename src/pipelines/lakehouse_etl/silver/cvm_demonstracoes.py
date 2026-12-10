@@ -14,7 +14,8 @@ Regras:
 - No ITR a DRE e o DFC trazem o trimestre (3 meses) e o acumulado do ano; os dois ficam, e a coluna
   meses diz qual é qual. Balanços (BPA/BPP) são uma foto na data: dt_ini_exerc e meses ficam nulos.
 - Linhas repetidas idênticas, que existem nos arquivos da CVM, são removidas.
-- valor em reais: VL_CONTA x 1000 quando ESCALA_MOEDA = 'MIL'.
+- valor em reais: VL_CONTA x 1000 quando ESCALA_MOEDA = 'MIL', exceto o lucro por ação (contas 3.99...),
+  que a CVM publica sempre em reais por ação, qualquer que seja a escala do documento.
 - Erros de origem: em cerca de 220 de 17,9 milhões de linhas a CVM traz a mesma conta duas vezes no
   mesmo documento com valores diferentes. As duas linhas ficam (não há como saber a certa); quem
   agrega deve tratar (ex.: max_by por conta).
@@ -93,7 +94,8 @@ def cvm_demonstracoes() -> DataFrame:
 
     dt_ini = F.to_date("DT_INI_EXERC")
     dt_fim = F.to_date("DT_FIM_EXERC")
-    escala = F.when(F.col("ESCALA_MOEDA") == "MIL", 1000).otherwise(1)
+    por_acao = F.col("CD_CONTA").startswith("3.99")
+    escala = F.when((F.col("ESCALA_MOEDA") == "MIL") & ~por_acao, 1000).otherwise(1)
     return df.select(
         "fonte",
         "demonstracao",
@@ -111,7 +113,7 @@ def cvm_demonstracoes() -> DataFrame:
         F.col("DS_CONTA").alias("ds_conta"),
         (F.size(F.split("CD_CONTA", r"\.")) - 1).alias("nivel"),  # 1 = conta de topo (ex.: 3.01)
         (F.col("ST_CONTA_FIXA") == "S").alias("conta_fixa"),
-        (F.col("VL_CONTA").cast("decimal(38,10)") * escala).cast("decimal(24,2)").alias("valor"),
+        (F.col("VL_CONTA").cast("decimal(38,10)") * escala).cast("decimal(28,4)").alias("valor"),
         F.col("MOEDA").alias("moeda"),
         F.col("_versao").alias("_versao_arquivo"),
     )
