@@ -104,7 +104,8 @@ def cvm_companhias() -> DataFrame:
         F.col("CNPJ_CIA").alias("cnpj"),
         F.col("CD_CVM").cast("int").alias("cd_cvm"),
         F.col("DENOM_SOCIAL").alias("razao_social"),
-        F.col("DENOM_COMERC").alias("nome_comercial"),
+        # Alguns cadastros trazem "--", "." ou "-" no lugar do nome comercial: vira nulo.
+        F.when(F.col("DENOM_COMERC").rlike("[A-Za-z0-9]"), F.col("DENOM_COMERC")).alias("nome_comercial"),
         F.col("SIT").alias("situacao"),
         dt("DT_REG").alias("dt_registro"),
         dt("DT_CANCEL").alias("dt_cancelamento"),

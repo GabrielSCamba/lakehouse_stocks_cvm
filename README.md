@@ -157,6 +157,30 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
 * Limitação conhecida: algumas empresas publicavam o lucro por lote de mil ações; para elas, antes de 2020, o
   valor de mercado sai cerca de 1000x menor (≈0,4% das linhas, P/VP < 0,02).
 
+## Dashboard
+
+*Ações B3: fundamentos e valuation* é um dashboard AI/BI sobre a gold, com três páginas:
+
+* **Mercado**: valor de mercado total da B3 ao longo do tempo, composição por setor, P/L, P/VP e
+  dividend yield medianos, e as maiores empresas.
+* **Empresa**: para um ticker, mostra cotação, valor de mercado, múltiplos diários, receita e lucro
+  por trimestre, margens e ROE.
+* **Triagem**: situação atual de todas as empresas, com filtros por setor, segmento de listagem e
+  faixa de P/L.
+
+O dashboard faz parte do bundle: o JSON fica em
+[src/dashboards/acoes_b3.lvdash.json](src/dashboards/acoes_b3.lvdash.json) e o recurso em
+[resources/acoes_b3.dashboard.yml](resources/acoes_b3.dashboard.yml). O `databricks bundle deploy` publica o
+dashboard. As consultas usam só o nome da tabela, e o catálogo e o schema vêm do bundle, então o mesmo arquivo
+serve para dev e prod. As consultas rodam no warehouse "Serverless Starter Warehouse" (variável `warehouse_id`).
+
+Se você mudar o dashboard pela interface do Databricks, traga a mudança para o repositório antes do próximo
+deploy, porque o deploy sobrescreve o dashboard com o arquivo:
+`databricks bundle generate dashboard --resource acoes_b3 --force`.
+
+Nos gráficos, os setores da CVM aparecem com as holdings ("Emp. Adm. Part. - Energia Elétrica") somadas ao
+setor das controladas.
+
 ## Qualidade dos dados (expectations)
 
 Cada tabela da silver e da gold declara regras de qualidade com os decoradores de expectations do

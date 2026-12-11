@@ -25,6 +25,10 @@ sync:
 variables:
   catalog:
     description: Catálogo do ambiente (dev ou prod)
+  warehouse_id:
+    description: SQL warehouse que executa as consultas dos dashboards
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 targets:
   dev:

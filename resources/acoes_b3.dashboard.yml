@@ -1,0 +1,11 @@
+# Dashboard AI/BI sobre a gold: mercado, empresa e triagem.
+# O JSON fica em src/dashboards/; as consultas usam só o nome da tabela e o catálogo/schema vêm daqui,
+# então o mesmo arquivo serve para dev e prod.
+resources:
+  dashboards:
+    acoes_b3:
+      display_name: "Ações B3: fundamentos e valuation (${bundle.target})"
+      file_path: ../src/dashboards/acoes_b3.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      dataset_catalog: ${var.catalog}
+      dataset_schema: ${resources.schemas.gold.name}
