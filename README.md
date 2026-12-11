@@ -127,7 +127,9 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
 * Cotações: fica a coleta mais recente de cada ticker x dia.
 
 **Gold** (`<catálogo>.gold`): indicadores prontos para análise
-([src/pipelines/lakehouse_etl/gold/](src/pipelines/lakehouse_etl/gold/)).
+([src/pipelines/lakehouse_etl/gold/](src/pipelines/lakehouse_etl/gold/)). Os arquivos da gold só leem as tabelas;
+as regras ficam em funções puras em [regras/](src/pipelines/lakehouse_etl/regras/), importadas por eles e
+testadas em [tests/test_regras_gold.py](tests/test_regras_gold.py). A pasta `regras/` fica fora do glob do pipeline.
 
 | Tabela | Grão | Conteúdo |
 |---|---|---|
@@ -144,16 +146,24 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
   estimada por lucro ÷ LPA (`acoes_estimadas = true`).
 * Valor de mercado = ações ON × preço ON + ações PN × preço PN, com o preço "desajustado" pelos desdobramentos
   posteriores (o Yahoo ajusta o histórico; a CVM informa as ações da época).
+* Desdobramento, grupamento ou bonificação entre o fim do trimestre e o dia: as ações do documento são
+  multiplicadas pelo fator registrado no Yahoo (`ajuste_acoes`). Sem isso, o valor de mercado ficaria errado
+  pelo fator do evento até o trimestre seguinte sair (ex.: FASA3, grupamento de 37:1 em 23/11/2026).
+  Não se aplica quando o documento já mostra o evento (a mudança de ações em relação ao trimestre anterior
+  bate com o fator); e, se o documento mostra um evento que ainda vai acontecer (MGLU3, 1:8 em 09/2017),
+  as ações são divididas pelo fator até a data do evento. Cerca de 2,3% das linhas, em 218 tickers.
 * Valores que ficam nulos de propósito, com uma coluna dizendo por quê:
   * `preco_defasado`: o ticker está há mais de 30 dias sem negócio (sem volume e sem variação de preço).
     O Yahoo repete o último preço de ações sem liquidez por anos; dividend yield e valor de mercado sobre ele
     não significam nada (ex.: MMAQ3, parada em R$ 3,00 de 2010 a 2024). Cerca de 10% das linhas, em 155 tickers.
-  * `acoes_inconsistentes`: a quantidade de ações mudou mais de 10x de um trimestre para o seguinte
-    (grupamento, conversão de dívida em ações). Até o trimestre seguinte sair, preço e quantidade de ações podem
+  * `acoes_inconsistentes`: a quantidade de ações mudou mais de 10x de um trimestre para o seguinte sem
+    evento registrado no Yahoo que explique (grupamento não registrado, conversão de dívida em ações). Até o trimestre seguinte sair, preço e quantidade de ações podem
     estar em bases diferentes; valor de mercado e múltiplos ficam nulos do fim do trimestre anterior à mudança até
     a divulgação do seguinte. Ex.: AZUL3 em 2026, com grupamentos de 75:1 e 150.000:1 que o Yahoo não registrou.
-    Cerca de 2,5% das linhas. A regra consulta o trimestre seguinte, mas só para apagar valores; no trimestre
+    Cerca de 2% das linhas. A regra consulta o trimestre seguinte, mas só para apagar valores; no trimestre
     mais recente, uma mudança nova só é pega quando o próximo for divulgado.
+* Limitação conhecida: em poucos eventos o fator do Yahoo não bate com o preço (OIBR4 em 2012, CTSA3/4 em
+  07/2020, BSLI3/4 em 01/2021) e o valor de mercado salta na data do evento.
 * Limitação conhecida: algumas empresas publicavam o lucro por lote de mil ações; para elas, antes de 2020, o
   valor de mercado sai cerca de 1000x menor (≈0,4% das linhas, P/VP < 0,02).
 
@@ -232,8 +242,22 @@ Configuração em *Settings > Secrets and variables > Actions*:
 O pipeline é disparado por `uv run run-pipeline [--target prod]`, que acha o pipeline pelo nome
 (`lakehouse_etl_<alvo>`) e espera a atualização terminar; também serve para rodar à mão.
 
-[.github/workflows/testes.yml](.github/workflows/testes.yml) roda ruff e pytest a cada push e pull request.
-Os testes não acessam o Databricks (a sessão Spark do `conftest.py` só é criada se um teste pedir a fixture `spark`).
+[.github/workflows/testes.yml](.github/workflows/testes.yml) roda ruff e pytest a cada push e pull request
+(veja [Testes](#testes)).
+
+### Testes
+
+```
+uv run pytest
+```
+
+* Coletores e monitoramento ([test_ingestion.py](tests/test_ingestion.py),
+  [test_verificacao.py](tests/test_verificacao.py)): funções puras, sem Spark nem rede.
+* Regras da gold ([test_regras_gold.py](tests/test_regras_gold.py)): DataFrames pequenos montados à mão,
+  um caso por regra (4º trimestre, 12 meses, escala das ações, desdobramentos antes e depois da divulgação,
+  mudança de ações sem explicação, preço parado).
+* Spark ([conftest.py](tests/conftest.py)): localmente, o Databricks Connect (serverless, perfil da CLI; cerca de
+  1 minuto); no GitHub Actions, PySpark local com Java 17, sem credenciais.
 
 ### Monitoramento
 

@@ -1,7 +1,10 @@
-"""Configuração do pytest e fixtures de Spark (Databricks Connect) e de dados de teste.
+"""Configuração do pytest e fixtures de Spark e de dados de teste.
 
 A sessão Spark é criada só quando um teste pede a fixture `spark` (ou `load_fixture`). Testes de
 funções puras, como os dos coletores, rodam sem Databricks, sem login e sem rede.
+
+Spark: Databricks Connect (serverless) quando instalado, como no ambiente local (grupo dev); senão,
+PySpark local, como no GitHub Actions (precisa de Java). Sem nenhum dos dois, os testes de Spark são pulados.
 """
 
 import csv
@@ -28,7 +31,7 @@ def _enable_fallback_compute() -> None:
 
 @pytest.fixture(scope="session")
 def spark():
-    """SparkSession remota (Databricks Connect), criada na primeira vez que um teste a pede.
+    """SparkSession criada na primeira vez que um teste a pede.
 
     Exemplo:
         def test_uses_spark(spark):
@@ -38,12 +41,26 @@ def spark():
     try:
         from databricks.connect import DatabricksSession
     except ImportError:
-        pytest.skip("Databricks Connect não instalado (uv sync com o grupo dev)")
+        return _spark_local()
     _enable_fallback_compute()
     builder = DatabricksSession.builder
     if hasattr(builder, "validateSession"):
         builder = builder.validateSession()
     return builder.getOrCreate()
+
+
+def _spark_local():
+    try:
+        from pyspark.sql import SparkSession
+    except ImportError:
+        pytest.skip("Sem Databricks Connect (grupo dev) nem PySpark")
+    return (
+        SparkSession.builder.master("local[1]")
+        .config("spark.sql.shuffle.partitions", "1")
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.session.timeZone", "UTC")
+        .getOrCreate()
+    )
 
 
 @pytest.fixture()

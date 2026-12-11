@@ -15,6 +15,16 @@ Regras:
 - O Yahoo ajusta os preços antigos por desdobramentos/grupamentos/bonificações, mas a CVM informa a
   quantidade de ações da época. Para o valor de mercado histórico, o preço é "desajustado":
   multiplicado pelos fatores de desdobramento posteriores à data.
+- O outro lado do mesmo problema: a quantidade de ações da CVM é a do fim do trimestre e só muda quando
+  o trimestre seguinte é divulgado. Um desdobramento no meio do caminho muda o preço na hora; sem
+  correção, o valor de mercado ficaria errado pelo fator do evento até o documento seguinte (ex.: FASA3,
+  grupamento de 37:1 em 23/11/2026, ficaria 37 vezes maior). Por isso as ações do documento são
+  multiplicadas pelos eventos registrados pelo Yahoo entre o fim do trimestre e o dia (ajuste_acoes).
+  Exceção: o documento já reflete o evento (a CVM às vezes informa a posição na data de entrega, e o LPA é
+  refeito para desdobramentos anteriores à divulgação), percebido quando a mudança de ações em relação ao
+  trimestre anterior bate com o fator do evento.
+  Se o documento já mostra um evento que só acontece depois da divulgação (MGLU3, 1:8 em 05/09/2017,
+  já no trimestre de junho), as ações são divididas pelo fator até a data do evento.
 - P/L, P/VP e EV/EBIT são da empresa (iguais para todos os seus tickers); usam o lucro e o patrimônio
   atribuídos à controladora e ficam nulos quando o denominador é zero ou negativo.
 - Dividend yield 12m é do ticker: proventos por ação dos últimos 365 dias / fechamento (ambos na base
@@ -34,118 +44,14 @@ Proteções (o valor fica nulo, com uma coluna dizendo por quê):
   mercado e múltiplos ficam nulos do fim do trimestre anterior à mudança até a divulgação do seguinte.
   Para isso a regra consulta o trimestre seguinte, mas só para apagar valores, nunca para calculá-los;
   no trimestre mais recente ainda não há seguinte, então uma mudança nova só é pega quando ele sair.
+  Eventos registrados pelo Yahoo são descontados da mudança: esses são corrigidos por ajuste_acoes.
 """
 
 from pyspark import pipelines as dp
-from pyspark.sql import Column, DataFrame, Window
-from pyspark.sql import functions as F
+from pyspark.sql import DataFrame
+from regras import mercado
 
 CATALOG = spark.conf.get("catalog")  # noqa: F821  (spark é injetado pelo pipeline)
-
-DIAS_SEM_NEGOCIO = 30  # mais que isso sem negócio: preço defasado
-MUDANCA_ACOES = 10.0  # ações mudaram mais que 10x (ou caíram a menos de 1/10) entre trimestres
-
-
-def _classe(ticker: Column) -> Column:
-    sufixo = F.regexp_extract(ticker, r"(\d+)$", 1)
-    return (
-        F.when(sufixo == "3", "ON")
-        .when(sufixo.isin("4", "5", "6", "7", "8"), "PN")
-        .when(sufixo == "11", "UNIT")
-        .otherwise("OUTRA")
-    )
-
-
-def _cotacoes() -> DataFrame:
-    """Cotações com classe, empresa e preço desajustado pelos desdobramentos posteriores."""
-    cot = spark.read.table(f"{CATALOG}.silver.cotacoes_diarias")  # noqa: F821
-    mapa = spark.read.table(f"{CATALOG}.silver.cvm_companhias").select(  # noqa: F821
-        "cnpj", "listada_b3", F.explode("tickers").alias("ticker")
-    )
-    # fator = produto dos desdobramentos depois da data (ex.: 2.0 = 1 ação virou 2)
-    depois = Window.partitionBy("ticker").orderBy("data").rowsBetween(1, Window.unboundedFollowing)
-    split = F.when(F.col("desdobramento") > 0, F.col("desdobramento")).otherwise(F.lit(1.0))
-    fator = F.coalesce(F.exp(F.sum(F.log(split)).over(depois)), F.lit(1.0))
-    ultimos_365 = (
-        Window.partitionBy("ticker")
-        .orderBy(F.unix_date("data"))
-        .rangeBetween(-364, 0)  # o próprio dia e os 364 anteriores
-    )
-    # Dia com negócio: volume ou variação de preço (o volume do Yahoo falha em alguns tickers).
-    anterior = Window.partitionBy("ticker").orderBy("data")
-    ate_hoje = anterior.rowsBetween(Window.unboundedPreceding, Window.currentRow)
-    negocio = (F.coalesce("volume", F.lit(0)) > 0) | (F.col("fechamento") != F.lag("fechamento").over(anterior))
-    ultimo_negocio = F.max(F.when(negocio, F.col("data"))).over(ate_hoje)
-    return (
-        cot.join(mapa, "ticker", "inner")
-        .withColumn("classe", _classe(F.col("ticker")))
-        .withColumn("preco_historico", F.col("fechamento") * fator)
-        .withColumn("dividendos_12m", F.sum("dividendos").over(ultimos_365))
-        .withColumn(
-            "preco_defasado",
-            ultimo_negocio.isNull() | (F.datediff("data", ultimo_negocio) > DIAS_SEM_NEGOCIO),
-        )
-    )
-
-
-def _precos_por_classe(cot: DataFrame) -> DataFrame:
-    """Preço (desajustado) da ON e da PN mais negociadas de cada empresa em cada dia (só preços atuais)."""
-
-    def preco(classe: str) -> Column:
-        valido = (F.col("classe") == classe) & ~F.col("preco_defasado")
-        return F.max_by(
-            F.when(valido, F.col("preco_historico")),
-            F.when(valido, F.coalesce("volume", F.lit(0))),
-        )
-
-    return cot.groupBy("cnpj", "data").agg(preco("ON").alias("preco_on"), preco("PN").alias("preco_pn"))
-
-
-def _fundamentos_vigentes() -> DataFrame:
-    """Trimestres por empresa com o intervalo de datas em que cada um é o mais recente conhecido."""
-    ind = spark.read.table(f"{CATALOG}.gold.indicadores_empresa")  # noqa: F821
-    # Dois trimestres com a mesma data de disponibilidade: vale o mais recente.
-    mesmo_dia = Window.partitionBy("cnpj", "data_disponivel").orderBy(F.col("dt_fim_trimestre").desc())
-    ind = ind.withColumn("_rn", F.row_number().over(mesmo_dia)).filter("_rn = 1").drop("_rn")
-    seguinte = Window.partitionBy("cnpj").orderBy("data_disponivel")
-    return ind.withColumn("vigente_ate", F.lead("data_disponivel").over(seguinte)).select(
-        "cnpj",
-        "empresa",
-        "setor",
-        "financeira",
-        "dt_fim_trimestre",
-        "data_disponivel",
-        "vigente_ate",
-        "lucro_controladora_12m",
-        "patrimonio_controladora",
-        "ebit_12m",
-        "divida_liquida",
-        "acoes_on_circulacao",
-        "acoes_pn_circulacao",
-        "acoes_circulacao",
-        "acoes_estimadas",
-    )
-
-
-def _mudancas_de_acoes() -> DataFrame:
-    """Janelas [fim do trimestre, divulgação do seguinte) em que a quantidade de ações mudou > 10x."""
-    ind = spark.read.table(f"{CATALOG}.gold.indicadores_empresa").filter("acoes_circulacao > 0")  # noqa: F821
-    seguinte = Window.partitionBy("cnpj").orderBy("dt_fim_trimestre")
-    razao = F.lead("acoes_circulacao").over(seguinte) / F.col("acoes_circulacao")
-    return (
-        ind.select(
-            "cnpj",
-            F.col("dt_fim_trimestre").alias("inicio"),
-            F.lead("data_disponivel").over(seguinte).alias("fim"),
-            razao.alias("razao"),
-        )
-        .filter((F.col("razao") > MUDANCA_ACOES) | (F.col("razao") < 1 / MUDANCA_ACOES))
-        .drop("razao")
-    )
-
-
-def _razao(num: Column, den: Column) -> Column:
-    return F.when(den > 0, num / den.cast("double"))
 
 
 @dp.materialized_view(
@@ -170,61 +76,9 @@ def _razao(num: Column, den: Column) -> Column:
     }
 )
 def indicadores_mercado() -> DataFrame:
-    cot = _cotacoes()
-    fund = _fundamentos_vigentes()
+    def ler(tabela: str) -> DataFrame:
+        return spark.read.table(f"{CATALOG}.{tabela}")  # noqa: F821
 
-    c, f = cot.alias("c"), fund.alias("f")
-    df = c.join(
-        f,
-        (F.col("c.cnpj") == F.col("f.cnpj"))
-        & (F.col("c.data") >= F.col("f.data_disponivel"))
-        & (F.col("f.vigente_ate").isNull() | (F.col("c.data") < F.col("f.vigente_ate"))),
-        "left",
-    ).drop(F.col("f.cnpj"))
-    df = df.join(_precos_por_classe(cot), ["cnpj", "data"], "left")
-
-    j = _mudancas_de_acoes().alias("j")
-    dias = cot.select("cnpj", "data").distinct().alias("d")
-    afetados = dias.join(
-        j,
-        (F.col("d.cnpj") == F.col("j.cnpj"))
-        & (F.col("d.data") >= F.col("j.inicio"))
-        & (F.col("d.data") < F.col("j.fim")),
-        "left_semi",
-    ).withColumn("acoes_inconsistentes", F.lit(True))
-    df = df.join(afetados, ["cnpj", "data"], "left").fillna(False, subset=["acoes_inconsistentes"])
-
-    on_px = F.coalesce("preco_on", "preco_pn")
-    pn_px = F.coalesce("preco_pn", "preco_on")
-    valor_mercado = F.coalesce(F.col("acoes_on_circulacao") * on_px, F.lit(0.0)) + F.coalesce(
-        F.col("acoes_pn_circulacao") * pn_px, F.lit(0.0)
-    )
-    por_classe = F.when(F.col("acoes_on_circulacao").isNotNull() & (valor_mercado > 0), valor_mercado)
-    estimado = F.when(F.col("acoes_estimadas"), F.col("acoes_circulacao") * on_px)
-    df = df.withColumn("valor_mercado", F.when(~F.col("acoes_inconsistentes"), F.coalesce(por_classe, estimado)))
-    ev = F.col("valor_mercado") + F.col("divida_liquida").cast("double")
-
-    return df.select(
-        "ticker",
-        "data",
-        "cnpj",
-        "empresa",
-        "setor",
-        "classe",
-        "listada_b3",
-        "fechamento",
-        "fechamento_ajustado",
-        "volume",
-        "dividendos_12m",
-        F.when(~F.col("preco_defasado"), _razao(F.col("dividendos_12m"), F.col("fechamento"))).alias(
-            "dividend_yield_12m"
-        ),
-        "valor_mercado",
-        "acoes_estimadas",
-        "preco_defasado",
-        "acoes_inconsistentes",
-        _razao(F.col("valor_mercado"), F.col("lucro_controladora_12m")).alias("p_l"),
-        _razao(F.col("valor_mercado"), F.col("patrimonio_controladora")).alias("p_vp"),
-        F.when(~F.col("financeira"), _razao(ev, F.col("ebit_12m"))).alias("ev_ebit"),
-        F.col("dt_fim_trimestre").alias("trimestre_referencia"),
+    return mercado.indicadores_mercado(
+        ler("silver.cotacoes_diarias"), ler("silver.cvm_companhias"), ler("gold.indicadores_empresa")
     )
