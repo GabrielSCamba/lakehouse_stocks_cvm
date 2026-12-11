@@ -144,8 +144,18 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
   estimada por lucro ÷ LPA (`acoes_estimadas = true`).
 * Valor de mercado = ações ON × preço ON + ações PN × preço PN, com o preço "desajustado" pelos desdobramentos
   posteriores (o Yahoo ajusta o histórico; a CVM informa as ações da época).
+* Valores que ficam nulos de propósito, com uma coluna dizendo por quê:
+  * `preco_defasado`: o ticker está há mais de 30 dias sem negócio (sem volume e sem variação de preço).
+    O Yahoo repete o último preço de ações sem liquidez por anos; dividend yield e valor de mercado sobre ele
+    não significam nada (ex.: MMAQ3, parada em R$ 3,00 de 2010 a 2024). Cerca de 10% das linhas, em 155 tickers.
+  * `acoes_inconsistentes`: a quantidade de ações mudou mais de 10x de um trimestre para o seguinte
+    (grupamento, conversão de dívida em ações). Até o trimestre seguinte sair, preço e quantidade de ações podem
+    estar em bases diferentes; valor de mercado e múltiplos ficam nulos do fim do trimestre anterior à mudança até
+    a divulgação do seguinte. Ex.: AZUL3 em 2026, com grupamentos de 75:1 e 150.000:1 que o Yahoo não registrou.
+    Cerca de 2,5% das linhas. A regra consulta o trimestre seguinte, mas só para apagar valores; no trimestre
+    mais recente, uma mudança nova só é pega quando o próximo for divulgado.
 * Limitação conhecida: algumas empresas publicavam o lucro por lote de mil ações; para elas, antes de 2020, o
-  valor de mercado sai cerca de 1000x menor (≈1,5% das linhas, P/VP < 0,02).
+  valor de mercado sai cerca de 1000x menor (≈0,4% das linhas, P/VP < 0,02).
 
 ## Qualidade dos dados (expectations)
 
@@ -171,8 +181,8 @@ Violações conhecidas em 10/12/2026 (todas de origem, nenhuma do código):
 
 | Regra | Linhas | Causa |
 |---|---|---|
-| `valor_mercado_plausivel`, `p_vp_plausivel` | ~1% | LPA publicado por lote de mil ações antes de 2020; AZUL3/AZUL4 entre abr e ago/2026: a CVM declarou 54,7 trilhões de ações no ITR do 1º tri e o Yahoo não ajustou o grupamento de 09/04 |
-| `dividend_yield_plausivel` | 0,5% (14 tickers) | proventos incoerentes no Yahoo para ações quase sem negociação (MMAQ3, por exemplo) |
+| `valor_mercado_plausivel`, `p_vp_plausivel` | ~0,45% | LPA publicado por lote de mil ações antes de 2020 |
+| `dividend_yield_plausivel` | 0,1% (11 tickers) | proventos acima do preço em 12 meses, por exemplo, CEBR3/5/6, SYNE3 e GSHP3; parecem dividendos extraordinários (venda de ativos), não verificados |
 | `margem_liquida_plausivel`, `roe_plausivel` | ~2% | empresas com receita ou patrimônio quase zero (holdings, empresas em recuperação) |
 | `meses_padrao` | 0,1% | exercícios com duração fora do padrão (empresas recém-abertas ou que mudaram o fim do exercício) |
 | `total_igual_on_mais_pn`, `maxima_maior_que_minima` e outras | poucas dezenas | erros pontuais das fontes |
