@@ -1,5 +1,5 @@
-# Lint (ruff) e testes (pytest) a cada push e pull request. Não acessa o Databricks: os testes
-# cobrem as funções puras dos coletores e não precisam de credenciais.
+# Lint (ruff) e testes (pytest) a cada push e pull request. Não acessa o Databricks nem precisa de
+# credenciais: os testes das regras da gold rodam num PySpark local (Java 17).
 name: Testes
 
 on:
@@ -21,11 +21,17 @@ jobs:
         with:
           enable-cache: true
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Lint
         run: |
           uvx ruff check src tests
           uvx ruff format --check src tests
 
-      # Dependências dos coletores + pytest (o grupo dev traz o Databricks Connect, desnecessário aqui).
+      # Dependências dos coletores + pytest + PySpark (o grupo dev traz o Databricks Connect, que exige
+      # um workspace; sem ele, o conftest usa o PySpark local).
       - name: Testes
-        run: uv run --frozen --no-default-groups --group ingest --with pytest pytest -q
+        run: uv run --frozen --no-default-groups --group ingest --with pytest --with "pyspark==4.0.1" pytest -q

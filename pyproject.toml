@@ -45,3 +45,7 @@ packages = ["src/lakehouse_stocks_cvm"]
 
 [tool.ruff]
 line-length = 120
+
+[tool.pytest.ini_options]
+# As regras da gold (regras/) são importadas como no pipeline, a partir da pasta raiz dele.
+pythonpath = ["src/pipelines/lakehouse_etl"]

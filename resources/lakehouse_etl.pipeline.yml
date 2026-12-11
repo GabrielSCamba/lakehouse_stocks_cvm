@@ -13,7 +13,11 @@ resources:
       root_path: ../src/pipelines/lakehouse_etl
       libraries:
         - glob:
-            include: ../src/pipelines/lakehouse_etl/**
+            include: ../src/pipelines/lakehouse_etl/bronze/**
+        - glob:
+            include: ../src/pipelines/lakehouse_etl/silver/**
+        - glob:
+            include: ../src/pipelines/lakehouse_etl/gold/**
       configuration:
         catalog: ${var.catalog}  # silver e gold publicam em <catálogo>.silver / <catálogo>.gold
         landing_path: /Volumes/${var.catalog}/${resources.schemas.landing.name}
