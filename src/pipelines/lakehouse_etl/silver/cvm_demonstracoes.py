@@ -21,52 +21,14 @@ Regras:
   agrega deve tratar (ex.: max_by por conta).
 """
 
-from functools import reduce
-
 from pyspark import pipelines as dp
-from pyspark.sql import DataFrame, Window
-from pyspark.sql import functions as F
+from pyspark.sql import DataFrame
+from regras import silver
 
 CATALOG = spark.conf.get("catalog")  # noqa: F821  (spark é injetado pelo pipeline)
 
 DEMONSTRACOES = ["bpa", "bpp", "dre", "dfc_md", "dfc_mi"]
 FONTES = ["dfp", "itr"]
-TIPOS = {"con": True, "ind": False}  # sufixo -> consolidado?
-
-
-def _latest_file_version(df: DataFrame) -> DataFrame:
-    """Só as linhas da republicação mais recente de cada ano."""
-    w = Window.partitionBy("_ano")
-    return df.withColumn("_max_versao", F.max("_versao").over(w)).filter("_versao = _max_versao").drop("_max_versao")
-
-
-def _read(fonte: str, demonstracao: str, sufixo: str) -> DataFrame:
-    df = spark.read.table(f"cvm_{fonte}_{demonstracao}_{sufixo}")  # noqa: F821
-    if "DT_INI_EXERC" not in df.columns:  # balanços não têm início de período
-        df = df.withColumn("DT_INI_EXERC", F.lit(None).cast("string"))
-    return (
-        _latest_file_version(df)
-        .filter(F.col("ORDEM_EXERC") == "ÚLTIMO")
-        .select(
-            F.lit(fonte.upper()).alias("fonte"),
-            F.lit(demonstracao.upper()).alias("demonstracao"),
-            F.lit(TIPOS[sufixo]).alias("consolidado"),
-            "CNPJ_CIA",
-            "CD_CVM",
-            "DENOM_CIA",
-            "DT_REFER",
-            "VERSAO",
-            "DT_INI_EXERC",
-            "DT_FIM_EXERC",
-            "CD_CONTA",
-            "DS_CONTA",
-            "ST_CONTA_FIXA",
-            "VL_CONTA",
-            "ESCALA_MOEDA",
-            "MOEDA",
-            "_versao",
-        )
-    )
 
 
 @dp.materialized_view(
@@ -93,41 +55,10 @@ def _read(fonte: str, demonstracao: str, sufixo: str) -> DataFrame:
     }
 )
 def cvm_demonstracoes() -> DataFrame:
-    parts = [_read(f, d, s) for f in FONTES for d in DEMONSTRACOES for s in TIPOS]
-    df = reduce(DataFrame.unionByName, parts)
-
-    # Reapresentações: fica a VERSAO mais recente de cada documento.
-    doc = Window.partitionBy("fonte", "demonstracao", "consolidado", "CNPJ_CIA", "DT_REFER")
-    df = (
-        df.withColumn("VERSAO", F.col("VERSAO").cast("int"))
-        .withColumn("_max", F.max("VERSAO").over(doc))
-        .filter("VERSAO = _max")
-        .drop("_max")
-        .dropDuplicates()
-    )
-
-    dt_ini = F.to_date("DT_INI_EXERC")
-    dt_fim = F.to_date("DT_FIM_EXERC")
-    por_acao = F.col("CD_CONTA").startswith("3.99")
-    escala = F.when((F.col("ESCALA_MOEDA") == "MIL") & ~por_acao, 1000).otherwise(1)
-    return df.select(
-        "fonte",
-        "demonstracao",
-        "consolidado",
-        F.col("CNPJ_CIA").alias("cnpj"),
-        F.col("CD_CVM").cast("int").alias("cd_cvm"),
-        F.col("DENOM_CIA").alias("denominacao"),
-        F.to_date("DT_REFER").alias("dt_refer"),
-        F.col("VERSAO").alias("versao"),
-        dt_ini.alias("dt_ini_exerc"),
-        dt_fim.alias("dt_fim_exerc"),
-        # 3 = trimestre, 6/9/12 = acumulado no ano; nulo nos balanços
-        F.when(dt_ini.isNotNull(), F.round(F.months_between(F.date_add(dt_fim, 1), dt_ini)).cast("int")).alias("meses"),
-        F.col("CD_CONTA").alias("cd_conta"),
-        F.col("DS_CONTA").alias("ds_conta"),
-        (F.size(F.split("CD_CONTA", r"\.")) - 1).alias("nivel"),  # 1 = conta de topo (ex.: 3.01)
-        (F.col("ST_CONTA_FIXA") == "S").alias("conta_fixa"),
-        (F.col("VL_CONTA").cast("decimal(38,10)") * escala).cast("decimal(28,4)").alias("valor"),
-        F.col("MOEDA").alias("moeda"),
-        F.col("_versao").alias("_versao_arquivo"),
-    )
+    partes = [
+        silver.demonstracao(spark.read.table(f"cvm_{f}_{d}_{s}"), f, d, s)  # noqa: F821
+        for f in FONTES
+        for d in DEMONSTRACOES
+        for s in silver.TIPOS
+    ]
+    return silver.cvm_demonstracoes(partes)

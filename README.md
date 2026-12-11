@@ -111,7 +111,9 @@ databricks bundle run lakehouse_etl          # incremental: só lê arquivos nov
   permitem à silver ficar só com a versão mais recente.
 
 **Silver** (`<catálogo>.silver`): materialized views limpas, tipadas e sem duplicatas
-([src/pipelines/lakehouse_etl/silver/](src/pipelines/lakehouse_etl/silver/)).
+([src/pipelines/lakehouse_etl/silver/](src/pipelines/lakehouse_etl/silver/)). Como na gold, os arquivos só leem
+as tabelas; as regras ficam em [regras/silver.py](src/pipelines/lakehouse_etl/regras/silver.py), testadas em
+[tests/test_regras_silver.py](tests/test_regras_silver.py).
 
 | Tabela | Grão | Conteúdo |
 |---|---|---|
@@ -270,6 +272,10 @@ uv run pytest
 * Regras da gold ([test_regras_gold.py](tests/test_regras_gold.py)): DataFrames pequenos montados à mão,
   um caso por regra (4º trimestre, 12 meses, escala das ações, desdobramentos antes e depois da divulgação,
   mudança de ações sem explicação, preço parado).
+* Regras da silver ([test_regras_silver.py](tests/test_regras_silver.py)): tabelas da bronze montadas à mão como
+  na origem (texto, republicações, reapresentações): última republicação e versão de cada documento, período
+  do documento, escala em milhares (exceto o LPA), meses e nível das contas, coleta mais recente das cotações,
+  registro ativo do cadastro, tickers ativos do FCA mais recente e `listada_b3`.
 * Spark ([conftest.py](tests/conftest.py)): localmente, o Databricks Connect (serverless, perfil da CLI; cerca de
   1 minuto); no GitHub Actions, PySpark local com Java 17, sem credenciais.
 
