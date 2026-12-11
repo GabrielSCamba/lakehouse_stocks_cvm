@@ -1,0 +1,63 @@
+# CD: implanta o bundle (pipeline, schemas, volumes, dashboard) no dev depois de cada merge no master,
+# quando o CI ("Testes") termina verde. O workspace fica sempre igual ao master; ninguém precisa rodar
+# `databricks bundle deploy` da própria máquina.
+#
+# Segurança: sem --auto-approve. Se o deploy quiser apagar ou recriar algo (schema, volume, pipeline,
+# dashboard), ele falha, nada muda e o GitHub manda e-mail; aí o deploy é feito à mão, depois de revisar.
+#
+# Só implanta código e configuração: a coleta e o processamento dos dados são o workflow "Atualização do
+# lakehouse", que usa o código que estiver implantado.
+#
+# Credenciais: os mesmos secrets DATABRICKS_HOST e DATABRICKS_TOKEN da atualização.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [Testes]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:  # reimplantar à mão o master atual
+
+# Um deploy por vez; um merge novo espera o anterior terminar.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-dev:
+    # Só depois de um push no master (merge) com o CI verde; nunca por um PR.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: dev
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # o commit que passou no CI (e não o master de agora, que pode ter andado)
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: databricks/setup-cli@main
+        with:
+          version: 1.28.0  # a mesma da máquina local
+
+      - name: Deploy no dev
+        run: databricks bundle deploy -t dev
+
+      - name: Resumo
+        if: always()
+        run: |
+          {
+            echo "### Deploy no dev"
+            echo "Commit: \`${{ github.event.workflow_run.head_sha || github.sha }}\`"
+            echo '```'
+            databricks bundle summary -t dev 2>&1 | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

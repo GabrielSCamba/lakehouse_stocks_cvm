@@ -242,8 +242,22 @@ Configuração em *Settings > Secrets and variables > Actions*:
 O pipeline é disparado por `uv run run-pipeline [--target prod]`, que acha o pipeline pelo nome
 (`lakehouse_etl_<alvo>`) e espera a atualização terminar; também serve para rodar à mão.
 
-[.github/workflows/testes.yml](.github/workflows/testes.yml) roda ruff e pytest a cada push e pull request
-(veja [Testes](#testes)).
+### CI/CD
+
+```
+branch -> PR --CI: Testes (lint, pytest, bundle validate)--> merge no master --CD: Deploy--> dev
+```
+
+* **CI** — [testes.yml](.github/workflows/testes.yml), a cada push e pull request, com dois jobs:
+  `testes` (ruff e pytest, veja [Testes](#testes)) e `bundle` (`databricks bundle validate` nos alvos dev e prod).
+  O `master` é protegido: só recebe mudanças com os dois jobs verdes.
+* **CD** — [deploy.yml](.github/workflows/deploy.yml): quando o CI termina verde num push no `master` (um merge),
+  roda `databricks bundle deploy -t dev`. O workspace fica igual ao `master`, sem deploy pela máquina local.
+  Sem `--auto-approve`: se o deploy quiser apagar ou recriar algo, falha sem mudar nada e o GitHub manda e-mail;
+  aí revise o plano e faça o deploy à mão. Também dá para reimplantar à mão em *Actions > Deploy > Run workflow*.
+* O CD implanta código e configuração; os dados continuam com o workflow de atualização acima, que usa o
+  código implantado.
+* O `prod` ainda é implantado à mão (`databricks bundle deploy -t prod`).
 
 ### Testes
 
