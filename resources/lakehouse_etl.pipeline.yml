@@ -17,5 +17,14 @@ resources:
       configuration:
         catalog: ${var.catalog}  # silver e gold publicam em <catálogo>.silver / <catálogo>.gold
         landing_path: /Volumes/${var.catalog}/${resources.schemas.landing.name}
+      # E-mail para quem fez o deploy quando uma atualização falha, venha ela do GitHub Actions, da
+      # interface ou do `bundle run` (o GitHub só avisa das execuções disparadas por ele).
+      notifications:
+        - email_recipients:
+            - ${workspace.current_user.userName}
+          alerts:
+            - on-update-failure
+            - on-update-fatal-failure
+            - on-flow-failure
       tags:
         projeto: lakehouse_stocks_cvm
