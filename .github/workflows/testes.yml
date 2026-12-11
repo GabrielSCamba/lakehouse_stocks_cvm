@@ -1,5 +1,9 @@
-# Lint (ruff) e testes (pytest) a cada push e pull request. Não acessa o Databricks nem precisa de
-# credenciais: os testes das regras da gold rodam num PySpark local (Java 17).
+# CI: a cada push e pull request, dois jobs independentes:
+#   testes  lint (ruff) e pytest; não acessa o Databricks (as regras da gold rodam num PySpark local, Java 17)
+#   bundle  valida o bundle (YAML, variáveis, lookups) nos alvos dev e prod; precisa das credenciais do
+#           workspace (secrets DATABRICKS_HOST e DATABRICKS_TOKEN), que o GitHub não entrega a PRs de forks
+# Os dois são obrigatórios para o merge no master (proteção da branch). Com os dois verdes no master,
+# o workflow "Deploy" implanta o bundle no dev.
 name: Testes
 
 on:
@@ -35,3 +39,28 @@ jobs:
       # um workspace; sem ele, o conftest usa o PySpark local).
       - name: Testes
         run: uv run --frozen --no-default-groups --group ingest --with pytest --with "pyspark==4.0.1" pytest -q
+
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: databricks/setup-cli@main
+        with:
+          version: 1.28.0  # a mesma da máquina local
+
+      - name: Validar o bundle (dev e prod)
+        run: |
+          if [ -z "$DATABRICKS_HOST" ]; then
+            echo "::notice::Sem credenciais do Databricks (PR de fork?): validação do bundle pulada."
+            exit 0
+          fi
+          for alvo in dev prod; do
+            echo "::group::bundle validate -t $alvo"
+            databricks bundle validate -t "$alvo"
+            echo "::endgroup::"
+          done
