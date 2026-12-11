@@ -211,6 +211,31 @@ O pipeline é disparado por `uv run run-pipeline [--target prod]`, que acha o pi
 [.github/workflows/testes.yml](.github/workflows/testes.yml) roda ruff e pytest a cada push e pull request.
 Os testes não acessam o Databricks (a sessão Spark do `conftest.py` só é criada se um teste pedir a fixture `spark`).
 
+### Monitoramento
+
+| O que dá errado | Quem percebe | Como você fica sabendo |
+|---|---|---|
+| coleta, envio ou pipeline com erro | o passo do workflow falha | e-mail do GitHub |
+| pipeline falha fora do GitHub (interface, `bundle run`) | `notifications` do pipeline ([resources/lakehouse_etl.pipeline.yml](resources/lakehouse_etl.pipeline.yml)) | e-mail do Databricks para quem fez o deploy |
+| invariante de qualidade violada | expectation `..._or_fail` interrompe o pipeline | os dois e-mails acima |
+| dados atrasados, coleta parcial, qualidade piorando, token vencendo | `uv run check-lakehouse`, último passo do workflow | e-mail do GitHub (o passo falha, mas os dados já foram atualizados) |
+| alerta de qualidade (sem piora) | expectation de alerta | aviso amarelo no resumo da execução no GitHub |
+
+`check-lakehouse` ([src/lakehouse_stocks_cvm/verificacao.py](src/lakehouse_stocks_cvm/verificacao.py)) falha quando:
+
+* **atraso**: a cotação mais recente tem mais de 3 dias úteis, ou falta o último trimestre que já deveria
+  estar na CVM (fim do trimestre + 45 dias no ITR ou 90 no DFP, + 15 de folga);
+* **coleta parcial**: o penúltimo pregão tem menos de 90% dos tickers de um dia normal. O último pregão só gera
+  aviso, porque na coleta das 19:30 o Yahoo ainda não tem todos os tickers do dia, e a coleta seguinte, que busca
+  7 dias, completa;
+* **piora na qualidade**: alguma regra passou a ser violada por mais que o dobro da fatia de linhas da
+  atualização anterior (e +0,5 ponto percentual, com ao menos 50 linhas);
+* **token**: o token do Databricks com comentário `github-actions...` vence em 15 dias ou menos. A mensagem
+  traz o comando de renovação.
+
+Para rodar à mão: `uv run check-lakehouse [--target prod]`. Precisa de um SQL warehouse (usa o primeiro do
+workspace, ou o de `LAKEHOUSE_WAREHOUSE_ID`).
+
 # Using this project using the CLI
 
 The Databricks workspace and IDE extensions provide a graphical interface for working

@@ -72,3 +72,8 @@ jobs:
 
       - name: Rodar pipeline (bronze -> silver -> gold)
         run: uv run --no-sync run-pipeline
+
+      # Atraso, coleta parcial, piora na qualidade e token perto de vencer: falha aqui = e-mail,
+      # mas os dados já foram atualizados no passo anterior.
+      - name: Verificar dados e credenciais
+        run: uv run --no-sync check-lakehouse
