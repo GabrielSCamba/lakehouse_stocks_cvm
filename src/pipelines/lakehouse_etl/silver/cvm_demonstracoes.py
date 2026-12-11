@@ -78,6 +78,20 @@ def _read(fonte: str, demonstracao: str, sufixo: str) -> DataFrame:
     ),
     cluster_by=["cnpj", "dt_fim_exerc"],
 )
+@dp.expect_all_or_fail(
+    {
+        "chaves_preenchidas": "cnpj IS NOT NULL AND dt_refer IS NOT NULL AND dt_fim_exerc IS NOT NULL AND cd_conta IS NOT NULL",
+        "valor_preenchido": "valor IS NOT NULL",
+        "periodo_coerente": "dt_ini_exerc IS NULL OR dt_ini_exerc <= dt_fim_exerc",
+    }
+)
+@dp.expect_all(
+    {
+        "meses_padrao": "meses IS NULL OR meses IN (3, 6, 9, 12)",
+        "moeda_real": "moeda = 'REAL'",
+        "periodo_ate_referencia": "dt_fim_exerc <= dt_refer",
+    }
+)
 def cvm_demonstracoes() -> DataFrame:
     parts = [_read(f, d, s) for f in FONTES for d in DEMONSTRACOES for s in TIPOS]
     df = reduce(DataFrame.unionByName, parts)

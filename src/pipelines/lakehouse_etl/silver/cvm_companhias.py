@@ -83,6 +83,17 @@ def _tickers() -> DataFrame:
         "atividade, segmento de listagem e tickers ativos na B3. Uma linha por CNPJ."
     ),
 )
+@dp.expect_all_or_fail(
+    {
+        "cnpj_formatado": "cnpj RLIKE '^[0-9]{2}[.][0-9]{3}[.][0-9]{3}/[0-9]{4}-[0-9]{2}$'",
+        "listada_tem_ticker": "NOT listada_b3 OR size(tickers) > 0",
+    }
+)
+@dp.expect_all(
+    {
+        "situacao_preenchida": "situacao IS NOT NULL",
+    }
+)
 def cvm_companhias() -> DataFrame:
     cad = _cadastro()
 

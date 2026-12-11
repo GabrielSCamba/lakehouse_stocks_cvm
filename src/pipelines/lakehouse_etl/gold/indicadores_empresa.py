@@ -228,6 +228,20 @@ def _razao(num: str, den: str) -> Column:
     ),
     cluster_by=["cnpj", "dt_fim_trimestre"],
 )
+@dp.expect_all_or_fail(
+    {
+        "chaves_preenchidas": "cnpj IS NOT NULL AND dt_fim_trimestre IS NOT NULL",
+        "divulgado_apos_trimestre": "data_disponivel > dt_fim_trimestre",
+    }
+)
+@dp.expect_all(
+    {
+        "acoes_positivas": "acoes_circulacao IS NULL OR acoes_circulacao > 0",
+        "ativo_nao_negativo": "ativo_total IS NULL OR ativo_total >= 0",
+        "margem_liquida_plausivel": "margem_liquida_12m IS NULL OR margem_liquida_12m BETWEEN -10 AND 10",
+        "roe_plausivel": "roe_12m IS NULL OR roe_12m BETWEEN -5 AND 5",
+    }
+)
 def indicadores_empresa() -> DataFrame:
     dem = _demonstracoes()
     dre = _dre(dem)
