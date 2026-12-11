@@ -1,0 +1,2105 @@
+{
+  "datasets": [
+    {
+      "name": "ds_mercado_mensal",
+      "displayName": "Mercado por mês e setor",
+      "queryLines": [
+        "WITH empresa_dia AS (\n",
+        "  SELECT cnpj, data, replace(max(setor), 'Emp. Adm. Part. - ', '') AS setor, max(valor_mercado) AS valor_mercado\n",
+        "  FROM indicadores_mercado\n",
+        "  WHERE valor_mercado IS NOT NULL\n",
+        "  GROUP BY cnpj, data\n",
+        "),\n",
+        "fim_mes AS (SELECT max(data) AS data FROM indicadores_mercado GROUP BY date_trunc('MONTH', data)),\n",
+        "ultimo AS (SELECT max(data) AS data FROM indicadores_mercado),\n",
+        "ranking AS (\n",
+        "  SELECT setor, row_number() OVER (ORDER BY sum(valor_mercado) DESC) AS pos\n",
+        "  FROM empresa_dia\n",
+        "  WHERE data = (SELECT data FROM ultimo)\n",
+        "  GROUP BY setor\n",
+        ")\n",
+        "SELECT e.data AS mes,\n",
+        "       CASE WHEN r.pos <= 8 THEN e.setor ELSE 'Outros' END AS setor,\n",
+        "       sum(e.valor_mercado) AS valor_mercado,\n",
+        "       count(*) AS empresas,\n",
+        "       e.data = (SELECT data FROM ultimo) AS mais_recente\n",
+        "FROM empresa_dia e\n",
+        "JOIN fim_mes f ON e.data = f.data\n",
+        "LEFT JOIN ranking r ON e.setor = r.setor\n",
+        "GROUP BY ALL\n",
+        "ORDER BY mes\n"
+      ]
+    },
+    {
+      "name": "ds_multiplos_mensal",
+      "displayName": "Múltiplos medianos por mês",
+      "queryLines": [
+        "WITH fim_mes AS (SELECT max(data) AS data FROM indicadores_mercado GROUP BY date_trunc('MONTH', data)),\n",
+        "empresa AS (\n",
+        "  SELECT m.cnpj, m.data, max(m.p_l) AS p_l, max(m.p_vp) AS p_vp,\n",
+        "         max_by(m.dividend_yield_12m, coalesce(m.volume, 0)) AS dy\n",
+        "  FROM indicadores_mercado m\n",
+        "  JOIN fim_mes f ON m.data = f.data\n",
+        "  WHERE m.valor_mercado IS NOT NULL\n",
+        "  GROUP BY m.cnpj, m.data\n",
+        ")\n",
+        "SELECT data AS mes,\n",
+        "       percentile(p_l, 0.5) AS pl_mediano,\n",
+        "       percentile(p_vp, 0.5) AS pvp_mediano,\n",
+        "       percentile(dy, 0.5) AS dy_mediano,\n",
+        "       count(*) AS empresas\n",
+        "FROM empresa\n",
+        "GROUP BY data\n",
+        "ORDER BY mes\n"
+      ]
+    },
+    {
+      "name": "ds_triagem",
+      "displayName": "Triagem: situação atual por empresa",
+      "queryLines": [
+        "WITH ultimo AS (SELECT max(data) AS data FROM indicadores_mercado),\n",
+        "liquidez AS (\n",
+        "  SELECT ticker, avg(coalesce(volume, 0) * fechamento) AS liquidez_media\n",
+        "  FROM indicadores_mercado\n",
+        "  WHERE data > date_sub((SELECT data FROM ultimo), 30)\n",
+        "  GROUP BY ticker\n",
+        "),\n",
+        "hoje AS (\n",
+        "  SELECT m.*, l.liquidez_media,\n",
+        "         row_number() OVER (PARTITION BY m.cnpj ORDER BY l.liquidez_media DESC NULLS LAST, m.ticker) AS rn\n",
+        "  FROM indicadores_mercado m\n",
+        "  JOIN liquidez l ON m.ticker = l.ticker\n",
+        "  WHERE m.data = (SELECT data FROM ultimo) AND NOT m.preco_defasado\n",
+        ")\n",
+        "SELECT h.ticker, h.empresa, replace(h.setor, 'Emp. Adm. Part. - ', '') AS setor, e.segmento_listagem,\n",
+        "       h.data, h.fechamento, h.valor_mercado, h.p_l, h.p_vp, h.ev_ebit, h.dividend_yield_12m,\n",
+        "       e.roe_12m, e.margem_liquida_12m, e.divida_liquida_pl,\n",
+        "       e.receita_12m, e.lucro_controladora_12m, h.liquidez_media, h.trimestre_referencia\n",
+        "FROM hoje h\n",
+        "LEFT JOIN indicadores_empresa e ON e.cnpj = h.cnpj AND e.dt_fim_trimestre = h.trimestre_referencia\n",
+        "WHERE h.rn = 1\n",
+        "ORDER BY h.valor_mercado DESC NULLS LAST\n"
+      ]
+    },
+    {
+      "name": "ds_ticker_diario",
+      "displayName": "Cotação e múltiplos diários por ticker",
+      "queryLines": [
+        "SELECT ticker, empresa, data, fechamento, volume, valor_mercado, p_l, p_vp, ev_ebit, dividend_yield_12m\n",
+        "FROM indicadores_mercado\n"
+      ]
+    },
+    {
+      "name": "ds_empresa_trimestral",
+      "displayName": "Resultados trimestrais por ticker",
+      "queryLines": [
+        "SELECT explode(tickers) AS ticker, empresa, dt_fim_trimestre, receita_tri, ebit_tri, lucro_controladora_tri,\n",
+        "       receita_12m, lucro_controladora_12m, margem_bruta_12m, margem_ebit_12m, margem_liquida_12m,\n",
+        "       roe_12m, divida_liquida_pl\n",
+        "FROM indicadores_empresa\n",
+        "WHERE size(tickers) > 0\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "mercado",
+      "displayName": "Mercado",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "cabecalho",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# Ações da B3: fundamentos e valuation\n",
+                "\n",
+                "Balanços da CVM cruzados com as cotações do Yahoo Finance. Os múltiplos usam só o último trimestre já divulgado em cada data. Valor ausente é proposital: ação sem negociação há mais de 30 dias ou mudança brusca na quantidade de ações (grupamentos)."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filtro_periodo_mercado",
+            "queries": [
+              {
+                "name": "filtro_periodo_mercado_0",
+                "query": {
+                  "datasetName": "ds_mercado_mensal",
+                  "fields": [
+                    {
+                      "name": "mes",
+                      "expression": "`mes`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filtro_periodo_mercado_1",
+                "query": {
+                  "datasetName": "ds_multiplos_mensal",
+                  "fields": [
+                    {
+                      "name": "mes",
+                      "expression": "`mes`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "mes",
+                    "displayName": "Período",
+                    "queryName": "filtro_periodo_mercado_0"
+                  },
+                  {
+                    "fieldName": "mes",
+                    "displayName": "Período",
+                    "queryName": "filtro_periodo_mercado_1"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Período"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_valor_mercado",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mercado_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "sum(valor_mercado)",
+                      "expression": "SUM(`valor_mercado`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(valor_mercado)",
+                  "displayName": "Valor de mercado da B3",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "monthly(mes)"
+                }
+              },
+              "frame": {
+                "title": "Valor de mercado da B3",
+                "showTitle": true,
+                "description": "Soma das empresas com valor de mercado calculado",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_empresas",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mercado_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "sum(empresas)",
+                      "expression": "SUM(`empresas`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(empresas)",
+                  "displayName": "Empresas"
+                },
+                "period": {
+                  "fieldName": "monthly(mes)"
+                }
+              },
+              "frame": {
+                "title": "Empresas",
+                "showTitle": true,
+                "description": "Com valor de mercado calculado",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_pl_mediano",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_multiplos_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "avg(pl_mediano)",
+                      "expression": "AVG(`pl_mediano`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(pl_mediano)",
+                  "displayName": "P/L mediano",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "monthly(mes)"
+                }
+              },
+              "frame": {
+                "title": "P/L mediano",
+                "showTitle": true,
+                "description": "Empresas com lucro nos últimos 12 meses",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_dy_mediano",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_multiplos_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "avg(dy_mediano)",
+                      "expression": "AVG(`dy_mediano`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(dy_mediano)",
+                  "displayName": "Dividend yield mediano",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "monthly(mes)"
+                }
+              },
+              "frame": {
+                "title": "Dividend yield mediano",
+                "showTitle": true,
+                "description": "Proventos dos últimos 12 meses / preço",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "valor_mercado_tempo",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mercado_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "sum(valor_mercado)",
+                      "expression": "SUM(`valor_mercado`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(mes)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fieldName": "sum(valor_mercado)",
+                  "displayName": "Valor de mercado",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Valor de mercado total (fim de cada mês)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "valor_mercado_setor",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_mercado_mensal",
+                  "fields": [
+                    {
+                      "name": "setor",
+                      "expression": "`setor`"
+                    },
+                    {
+                      "name": "sum(valor_mercado)",
+                      "expression": "SUM(`valor_mercado`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "filters": [
+                    {
+                      "expression": "`mais_recente`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "y": {
+                  "fieldName": "setor",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "x": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fieldName": "sum(valor_mercado)",
+                  "displayName": "Valor de mercado",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Valor de mercado por setor (hoje)",
+                "showTitle": true,
+                "description": "8 maiores setores; holdings somadas ao setor das controladas",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 6,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "multiplos_tempo",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_multiplos_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "avg(pl_mediano)",
+                      "expression": "AVG(`pl_mediano`)"
+                    },
+                    {
+                      "name": "avg(pvp_mediano)",
+                      "expression": "AVG(`pvp_mediano`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(mes)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "avg(pl_mediano)",
+                      "displayName": "P/L"
+                    },
+                    {
+                      "fieldName": "avg(pvp_mediano)",
+                      "displayName": "P/VP"
+                    }
+                  ]
+                }
+              },
+              "frame": {
+                "title": "P/L e P/VP medianos",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "dy_tempo",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_multiplos_mensal",
+                  "fields": [
+                    {
+                      "name": "monthly(mes)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `mes`)"
+                    },
+                    {
+                      "name": "avg(dy_mediano)",
+                      "expression": "AVG(`dy_mediano`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(mes)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fieldName": "avg(dy_mediano)",
+                  "displayName": "Dividend yield",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Dividend yield mediano (12 meses)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 12,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "maiores_empresas",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_triagem",
+                  "fields": [
+                    {
+                      "name": "ticker",
+                      "expression": "`ticker`"
+                    },
+                    {
+                      "name": "empresa",
+                      "expression": "`empresa`"
+                    },
+                    {
+                      "name": "setor",
+                      "expression": "`setor`"
+                    },
+                    {
+                      "name": "valor_mercado",
+                      "expression": "`valor_mercado`"
+                    },
+                    {
+                      "name": "p_l",
+                      "expression": "`p_l`"
+                    },
+                    {
+                      "name": "p_vp",
+                      "expression": "`p_vp`"
+                    },
+                    {
+                      "name": "dividend_yield_12m",
+                      "expression": "`dividend_yield_12m`"
+                    },
+                    {
+                      "name": "roe_12m",
+                      "expression": "`roe_12m`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "ticker",
+                    "displayName": "Ticker"
+                  },
+                  {
+                    "fieldName": "empresa",
+                    "displayName": "Empresa"
+                  },
+                  {
+                    "fieldName": "setor",
+                    "displayName": "Setor"
+                  },
+                  {
+                    "fieldName": "valor_mercado",
+                    "displayName": "Valor de mercado",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "BRL",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "p_l",
+                    "displayName": "P/L",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "p_vp",
+                    "displayName": "P/VP",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dividend_yield_12m",
+                    "displayName": "DY 12m",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "roe_12m",
+                    "displayName": "ROE 12m",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Maiores empresas hoje",
+                "showTitle": true,
+                "description": "Um ticker por empresa: o mais negociado nos últimos 30 dias",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 12,
+            "height": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "empresa",
+      "displayName": "Empresa",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "cabecalho_empresa",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Empresa\n",
+                "\n",
+                "Escolha o ticker. Cotações diárias (médias semanais nos gráficos) e resultados trimestrais da CVM. O 4º trimestre é o DFP anual menos os 9 meses do ITR."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filtro_ticker",
+            "queries": [
+              {
+                "name": "filtro_ticker_0",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "ticker",
+                      "expression": "`ticker`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filtro_ticker_1",
+                "query": {
+                  "datasetName": "ds_empresa_trimestral",
+                  "fields": [
+                    {
+                      "name": "ticker",
+                      "expression": "`ticker`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "ticker",
+                    "displayName": "Ticker",
+                    "queryName": "filtro_ticker_0"
+                  },
+                  {
+                    "fieldName": "ticker",
+                    "displayName": "Ticker",
+                    "queryName": "filtro_ticker_1"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Ticker"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "PETR4"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filtro_periodo_empresa",
+            "queries": [
+              {
+                "name": "filtro_periodo_empresa_0",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "data",
+                      "expression": "`data`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filtro_periodo_empresa_1",
+                "query": {
+                  "datasetName": "ds_empresa_trimestral",
+                  "fields": [
+                    {
+                      "name": "dt_fim_trimestre",
+                      "expression": "`dt_fim_trimestre`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "data",
+                    "displayName": "Período",
+                    "queryName": "filtro_periodo_empresa_0"
+                  },
+                  {
+                    "fieldName": "dt_fim_trimestre",
+                    "displayName": "Período",
+                    "queryName": "filtro_periodo_empresa_1"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Período"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_fechamento",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "daily(data)",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    },
+                    {
+                      "name": "avg(fechamento)",
+                      "expression": "AVG(`fechamento`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(fechamento)",
+                  "displayName": "Fechamento",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "daily(data)"
+                }
+              },
+              "frame": {
+                "title": "Fechamento",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_valor_mercado_empresa",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "daily(data)",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    },
+                    {
+                      "name": "avg(valor_mercado)",
+                      "expression": "AVG(`valor_mercado`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(valor_mercado)",
+                  "displayName": "Valor de mercado",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "daily(data)"
+                }
+              },
+              "frame": {
+                "title": "Valor de mercado",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_pl",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "daily(data)",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    },
+                    {
+                      "name": "avg(p_l)",
+                      "expression": "AVG(`p_l`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(p_l)",
+                  "displayName": "P/L",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "daily(data)"
+                }
+              },
+              "frame": {
+                "title": "P/L",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_dy",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "daily(data)",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    },
+                    {
+                      "name": "avg(dividend_yield_12m)",
+                      "expression": "AVG(`dividend_yield_12m`)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "DATE_TRUNC(\"DAY\", `data`)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(dividend_yield_12m)",
+                  "displayName": "Dividend yield 12m",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "period": {
+                  "fieldName": "daily(data)"
+                }
+              },
+              "frame": {
+                "title": "Dividend yield 12m",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "cotacao",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "weekly(data)",
+                      "expression": "DATE_TRUNC(\"WEEK\", `data`)"
+                    },
+                    {
+                      "name": "avg(fechamento)",
+                      "expression": "AVG(`fechamento`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "weekly(data)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fieldName": "avg(fechamento)",
+                  "displayName": "Fechamento",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Cotação (média semanal)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "valor_mercado_empresa",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "weekly(data)",
+                      "expression": "DATE_TRUNC(\"WEEK\", `data`)"
+                    },
+                    {
+                      "name": "avg(valor_mercado)",
+                      "expression": "AVG(`valor_mercado`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "weekly(data)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fieldName": "avg(valor_mercado)",
+                  "displayName": "Valor de mercado",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Valor de mercado (média semanal)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "multiplos_empresa",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "weekly(data)",
+                      "expression": "DATE_TRUNC(\"WEEK\", `data`)"
+                    },
+                    {
+                      "name": "avg(p_l)",
+                      "expression": "AVG(`p_l`)"
+                    },
+                    {
+                      "name": "avg(p_vp)",
+                      "expression": "AVG(`p_vp`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "weekly(data)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "avg(p_l)",
+                      "displayName": "P/L"
+                    },
+                    {
+                      "fieldName": "avg(p_vp)",
+                      "displayName": "P/VP"
+                    }
+                  ]
+                }
+              },
+              "frame": {
+                "title": "P/L e P/VP",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "dy_empresa",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ticker_diario",
+                  "fields": [
+                    {
+                      "name": "weekly(data)",
+                      "expression": "DATE_TRUNC(\"WEEK\", `data`)"
+                    },
+                    {
+                      "name": "avg(dividend_yield_12m)",
+                      "expression": "AVG(`dividend_yield_12m`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "weekly(data)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fieldName": "avg(dividend_yield_12m)",
+                  "displayName": "Dividend yield",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Dividend yield 12 meses",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 11,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "resultado_trimestral",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_empresa_trimestral",
+                  "fields": [
+                    {
+                      "name": "dt_fim_trimestre",
+                      "expression": "`dt_fim_trimestre`"
+                    },
+                    {
+                      "name": "sum(receita_tri)",
+                      "expression": "SUM(`receita_tri`)"
+                    },
+                    {
+                      "name": "sum(lucro_controladora_tri)",
+                      "expression": "SUM(`lucro_controladora_tri`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "dt_fim_trimestre",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "sum(receita_tri)",
+                      "displayName": "Receita"
+                    },
+                    {
+                      "fieldName": "sum(lucro_controladora_tri)",
+                      "displayName": "Lucro (controladora)"
+                    }
+                  ],
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Receita e lucro por trimestre",
+                "showTitle": true
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "margens",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_empresa_trimestral",
+                  "fields": [
+                    {
+                      "name": "dt_fim_trimestre",
+                      "expression": "`dt_fim_trimestre`"
+                    },
+                    {
+                      "name": "avg(margem_bruta_12m)",
+                      "expression": "AVG(`margem_bruta_12m`)"
+                    },
+                    {
+                      "name": "avg(margem_ebit_12m)",
+                      "expression": "AVG(`margem_ebit_12m`)"
+                    },
+                    {
+                      "name": "avg(margem_liquida_12m)",
+                      "expression": "AVG(`margem_liquida_12m`)"
+                    },
+                    {
+                      "name": "avg(roe_12m)",
+                      "expression": "AVG(`roe_12m`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "dt_fim_trimestre",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "avg(margem_bruta_12m)",
+                      "displayName": "Margem bruta"
+                    },
+                    {
+                      "fieldName": "avg(margem_ebit_12m)",
+                      "displayName": "Margem EBIT"
+                    },
+                    {
+                      "fieldName": "avg(margem_liquida_12m)",
+                      "displayName": "Margem líquida"
+                    },
+                    {
+                      "fieldName": "avg(roe_12m)",
+                      "displayName": "ROE"
+                    }
+                  ],
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Margens e ROE (12 meses)",
+                "showTitle": true,
+                "description": "Bancos e seguradoras não têm margem bruta nem EBIT",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 16,
+            "width": 6,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "triagem",
+      "displayName": "Triagem",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "cabecalho_triagem",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Triagem\n",
+                "\n",
+                "Situação atual de cada empresa, com o ticker mais negociado. Filtre por setor, segmento de listagem e faixa de P/L; clique no cabeçalho para ordenar."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filtro_setor",
+            "queries": [
+              {
+                "name": "filtro_setor_0",
+                "query": {
+                  "datasetName": "ds_triagem",
+                  "fields": [
+                    {
+                      "name": "setor",
+                      "expression": "`setor`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "setor",
+                    "displayName": "Setor",
+                    "queryName": "filtro_setor_0"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Setor"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filtro_segmento",
+            "queries": [
+              {
+                "name": "filtro_segmento_0",
+                "query": {
+                  "datasetName": "ds_triagem",
+                  "fields": [
+                    {
+                      "name": "segmento_listagem",
+                      "expression": "`segmento_listagem`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "segmento_listagem",
+                    "displayName": "Segmento",
+                    "queryName": "filtro_segmento_0"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Segmento"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 0,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filtro_pl",
+            "queries": [
+              {
+                "name": "filtro_pl_0",
+                "query": {
+                  "datasetName": "ds_triagem",
+                  "fields": [
+                    {
+                      "name": "min(p_l)",
+                      "expression": "MIN(`p_l`)"
+                    },
+                    {
+                      "name": "max(p_l)",
+                      "expression": "MAX(`p_l`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "range-slider",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "p_l",
+                    "displayName": "P/L",
+                    "queryName": "filtro_pl_0"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "P/L"
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 0,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "tabela_triagem",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_triagem",
+                  "fields": [
+                    {
+                      "name": "ticker",
+                      "expression": "`ticker`"
+                    },
+                    {
+                      "name": "empresa",
+                      "expression": "`empresa`"
+                    },
+                    {
+                      "name": "setor",
+                      "expression": "`setor`"
+                    },
+                    {
+                      "name": "segmento_listagem",
+                      "expression": "`segmento_listagem`"
+                    },
+                    {
+                      "name": "fechamento",
+                      "expression": "`fechamento`"
+                    },
+                    {
+                      "name": "valor_mercado",
+                      "expression": "`valor_mercado`"
+                    },
+                    {
+                      "name": "p_l",
+                      "expression": "`p_l`"
+                    },
+                    {
+                      "name": "p_vp",
+                      "expression": "`p_vp`"
+                    },
+                    {
+                      "name": "ev_ebit",
+                      "expression": "`ev_ebit`"
+                    },
+                    {
+                      "name": "dividend_yield_12m",
+                      "expression": "`dividend_yield_12m`"
+                    },
+                    {
+                      "name": "roe_12m",
+                      "expression": "`roe_12m`"
+                    },
+                    {
+                      "name": "margem_liquida_12m",
+                      "expression": "`margem_liquida_12m`"
+                    },
+                    {
+                      "name": "divida_liquida_pl",
+                      "expression": "`divida_liquida_pl`"
+                    },
+                    {
+                      "name": "receita_12m",
+                      "expression": "`receita_12m`"
+                    },
+                    {
+                      "name": "lucro_controladora_12m",
+                      "expression": "`lucro_controladora_12m`"
+                    },
+                    {
+                      "name": "liquidez_media",
+                      "expression": "`liquidez_media`"
+                    },
+                    {
+                      "name": "trimestre_referencia",
+                      "expression": "`trimestre_referencia`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "ticker",
+                    "displayName": "Ticker"
+                  },
+                  {
+                    "fieldName": "empresa",
+                    "displayName": "Empresa"
+                  },
+                  {
+                    "fieldName": "setor",
+                    "displayName": "Setor"
+                  },
+                  {
+                    "fieldName": "segmento_listagem",
+                    "displayName": "Segmento"
+                  },
+                  {
+                    "fieldName": "fechamento",
+                    "displayName": "Fechamento",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "BRL",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "valor_mercado",
+                    "displayName": "Valor de mercado",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "BRL",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "p_l",
+                    "displayName": "P/L",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "p_vp",
+                    "displayName": "P/VP",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "ev_ebit",
+                    "displayName": "EV/EBIT",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dividend_yield_12m",
+                    "displayName": "DY 12m",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "roe_12m",
+                    "displayName": "ROE 12m",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "margem_liquida_12m",
+                    "displayName": "Margem líquida 12m",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "divida_liquida_pl",
+                    "displayName": "Dív. líq./PL",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "receita_12m",
+                    "displayName": "Receita 12m",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "BRL",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "lucro_controladora_12m",
+                    "displayName": "Lucro 12m",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "BRL",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "liquidez_media",
+                    "displayName": "Liquidez diária (30d)",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "BRL",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "trimestre_referencia",
+                    "displayName": "Trimestre"
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Empresas",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 12,
+            "height": 14
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#FCFCFC",
+        "dark": "#1F272D"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#11171C"
+      },
+      "widgetBorderColor": {
+        "light": "#FFFFFF",
+        "dark": "#11171C"
+      },
+      "fontColor": {
+        "light": "#11171C",
+        "dark": "#E8ECF0"
+      },
+      "selectionColor": {
+        "light": "#2272B4",
+        "dark": "#8ACAFF"
+      },
+      "visualizationColors": [
+        "#0072B2",
+        "#E69F00",
+        "#009E73",
+        "#CC79A7",
+        "#D55E00",
+        "#56B4E9",
+        "#F0E442",
+        "#7F7F7F",
+        "#1D425C"
+      ],
+      "widgetHeaderAlignment": "LEFT"
+    }
+  }
+}
