@@ -115,3 +115,16 @@ def test_parse_quality_keeps_latest_measure_of_this_update():
         Expectation("dev.gold.t", "regra_a", 90, 10),
         Expectation("dev.gold.t", "regra_b", 5, 0),
     ]
+
+
+def test_recusada_por_fila_so_reconhece_o_limite_de_pipelines_desta_atualizacao():
+    from lakehouse_stocks_cvm.pipeline_run import recusada_por_fila
+
+    quota = {
+        "origin": {"update_id": "u2"},
+        "error": {"exceptions": [{"message": "[DLT ERROR CODE: QUOTA_EXCEEDED_EXCEPTION] Cannot start update"}]},
+    }
+    outro_erro = {"origin": {"update_id": "u2"}, "error": {"exceptions": [{"message": "AnalysisException: x"}]}}
+    assert recusada_por_fila([quota], "u2")
+    assert not recusada_por_fila([quota], "u1")  # o erro é de outra atualização
+    assert not recusada_por_fila([outro_erro, {"origin": {"update_id": "u2"}}], "u2")

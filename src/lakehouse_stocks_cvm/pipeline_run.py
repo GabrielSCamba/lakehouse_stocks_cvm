@@ -9,6 +9,10 @@ Encontra o pipeline pelo nome que o bundle dá a ele (resources/lakehouse_etl.pi
 lakehouse_etl_<target>), e não pelo estado de deploy do bundle: assim funciona com qualquer usuário
 ou service principal que tenha permissão no pipeline. Sai com erro se a atualização falhar.
 
+Na Free Edition só um pipeline roda por vez no workspace: se o do outro ambiente estiver rodando, a
+atualização é recusada (QUOTA_EXCEEDED). Nesse caso o comando espera e tenta de novo, a cada minuto, por até
+60 minutos (ex.: o deploy no dev coincide com a atualização agendada do prod).
+
 No fim, mostra o resultado das expectations (regras de qualidade de dados) de cada tabela, lido do
 log de eventos do pipeline. Regras violadas viram avisos; no GitHub Actions, também anotações
 (::warning::) que aparecem no resumo da execução.
@@ -32,6 +36,9 @@ log = logging.getLogger("run_pipeline")
 
 PIPELINE_PREFIX = "lakehouse_etl"
 FINAL_STATES = {UpdateInfoState.COMPLETED, UpdateInfoState.FAILED, UpdateInfoState.CANCELED}
+FILA_OCUPADA = "QUOTA_EXCEEDED"  # código do erro quando o limite de pipelines rodando ao mesmo tempo é atingido
+ESPERA_FILA_SEGUNDOS = 60
+ESPERA_FILA_MAXIMA_MINUTOS = 60
 
 
 def pipeline_name(target: str) -> str:
@@ -62,6 +69,32 @@ def run(
         if state in FINAL_STATES:
             return state, update_id
         time.sleep(poll_seconds)
+
+
+def recusada_por_fila(events: list[dict], update_id: str) -> bool:
+    """A atualização falhou porque outro pipeline estava rodando (limite de pipelines ativos)?"""
+    for event in events:
+        if event.get("origin", {}).get("update_id") != update_id:
+            continue
+        for exc in (event.get("error") or {}).get("exceptions") or []:
+            if FILA_OCUPADA in str(exc.get("message", "")):
+                return True
+    return False
+
+
+def run_quando_livre(
+    w: WorkspaceClient, pipeline_id: str, full_refresh: bool = False, espera_segundos: int = ESPERA_FILA_SEGUNDOS
+) -> tuple[UpdateInfoState, str]:
+    """Como run(), mas se a atualização for recusada por outro pipeline estar rodando, espera e tenta de novo."""
+    limite = time.monotonic() + ESPERA_FILA_MAXIMA_MINUTOS * 60
+    while True:
+        state, update_id = run(w, pipeline_id, full_refresh=full_refresh)
+        if state != UpdateInfoState.FAILED or time.monotonic() > limite:
+            return state, update_id
+        if not recusada_por_fila(fetch_events(w, pipeline_id, update_id, max_pages=1), update_id):
+            return state, update_id
+        log.info("outro pipeline está rodando (limite de 1 por vez): nova tentativa em %d s", espera_segundos)
+        time.sleep(espera_segundos)
 
 
 @dataclass(frozen=True)
@@ -144,7 +177,7 @@ def main(argv: list[str] | None = None) -> None:
     name = pipeline_name(args.target)
     pipeline_id = find_pipeline_id(w, name)
     log.info("pipeline %s (%s)", name, pipeline_id)
-    state, update_id = run(w, pipeline_id, full_refresh=args.full_refresh)
+    state, update_id = run_quando_livre(w, pipeline_id, full_refresh=args.full_refresh)
     try:
         report_quality(parse_quality(fetch_events(w, pipeline_id, update_id), update_id))
     except (

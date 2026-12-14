@@ -10,7 +10,10 @@
 #   secret   DATABRICKS_HOST    URL do workspace (https://dbc-....cloud.databricks.com)
 #   secret   DATABRICKS_TOKEN   token de acesso pessoal (PAT) do Databricks
 #            (ou, com service principal: DATABRICKS_CLIENT_ID e DATABRICKS_CLIENT_SECRET no lugar do token)
-#   variable LAKEHOUSE_TARGET   dev ou prod (padrão: dev)
+#   variable LAKEHOUSE_TARGET   ambiente do pipeline e das verificações: prod (padrão) ou dev
+#
+# Ambientes: os coletores sempre gravam na landing do prod, que o dev também lê. O agendamento atualiza
+# o prod; o dev é atualizado pelo workflow "Deploy", a cada versão nova do código.
 name: Atualização do lakehouse
 
 on:
@@ -25,14 +28,14 @@ on:
         options: [cotacoes, cvm, ambas, nenhuma]
         default: ambas
       target:
-        description: "Ambiente (dev ou prod)"
+        description: "Ambiente do pipeline (a coleta vai sempre para a landing do prod)"
         type: choice
-        options: [dev, prod]
-        default: dev
+        options: [prod, dev]
+        default: prod
 
 # Nunca duas atualizações ao mesmo tempo no mesmo ambiente: a segunda espera a primeira.
 concurrency:
-  group: atualizacao-${{ inputs.target || vars.LAKEHOUSE_TARGET || 'dev' }}
+  group: atualizacao-${{ inputs.target || vars.LAKEHOUSE_TARGET || 'prod' }}
   cancel-in-progress: false
 
 permissions:
@@ -43,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      LAKEHOUSE_TARGET: ${{ inputs.target || vars.LAKEHOUSE_TARGET || 'dev' }}
+      LAKEHOUSE_TARGET: ${{ inputs.target || vars.LAKEHOUSE_TARGET || 'prod' }}
       DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
       DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
       DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}

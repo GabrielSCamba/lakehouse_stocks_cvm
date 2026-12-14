@@ -46,6 +46,23 @@ CREATE CATALOG IF NOT EXISTS dev;
 CREATE CATALOG IF NOT EXISTS prod;
 ```
 
+### Ambientes
+
+| | `dev` (homologação) | `prod` |
+|---|---|---|
+| Para quê | ver cada versão do código rodando com os dados reais antes de valer | o que se consome (dashboard, consultas) |
+| Código chega | sozinho, a cada merge no `master` (workflow Deploy) | pelo mesmo workflow, depois da sua aprovação no GitHub |
+| Dados | lê a landing do `prod` (só leitura); não coleta nada | coleta agendada (cotações nos dias úteis, CVM aos sábados) |
+| Pipeline roda | logo após cada deploy, seguido do `check-lakehouse` | na atualização agendada |
+
+* O código é promovido (dev → prod); os dados, não: cada ambiente tem suas tabelas bronze/silver/gold,
+  calculadas pelo próprio pipeline a partir da mesma landing.
+* A landing é uma só, a do `prod` (`landing_catalog` no `databricks.yml`). Um erro no código novo só afeta as
+  tabelas do `dev`, nunca os arquivos crus nem as tabelas do `prod`. O schema `dev.landing` existe, mas não é usado.
+* Cada ambiente tem seu pipeline (`lakehouse_etl_dev`, `lakehouse_etl_prod`) e seu dashboard.
+* A Free Edition só deixa **um pipeline rodar por vez** no workspace. Se o do outro ambiente estiver rodando,
+  o `run-pipeline` espera e tenta de novo a cada minuto (até 60 min), em vez de falhar.
+
 O target `dev` não usa `mode: development`, porque esse modo prefixa os schemas com o usuário
 (`dev_gabriel_camba_landing`). Os comportamentos de desenvolvimento (agendamentos pausados,
 pipelines em modo development) são ligados por `presets` no `databricks.yml`.
@@ -57,9 +74,11 @@ A Free Edition bloqueia acesso à internet a partir do Databricks. Por isso a co
 e enviam os arquivos crus para o Volume de landing de cada fonte. Daí em diante o processamento é no Databricks.
 
 ```
-CVM (dados.cvm.gov.br) ──► uv run ingest-cvm      ──► /Volumes/<dev|prod>/landing/cvm/
-Yahoo (yfinance)       ──► uv run ingest-yfinance ──► /Volumes/<dev|prod>/landing/yfinance/
+CVM (dados.cvm.gov.br) ──► uv run ingest-cvm      ──► /Volumes/prod/landing/cvm/
+Yahoo (yfinance)       ──► uv run ingest-yfinance ──► /Volumes/prod/landing/yfinance/
 ```
+
+Os coletores gravam sempre na landing do `prod`, que os dois ambientes leem (veja [Ambientes](#ambientes)).
 
 Crie os schemas e Volumes antes da primeira coleta com `databricks bundle deploy`.
 
@@ -71,7 +90,7 @@ Crie os schemas e Volumes antes da primeira coleta com `databricks bundle deploy
 | `uv run ingest-yfinance daily --start 2010-01-01` | Histórico diário completo |
 | `uv run ingest-yfinance intraday --interval 15m` | Barras de 15 min do dia |
 
-Opções comuns: `--target prod`, `--tickers PETR4 VALE3`, `--workers 8`, `--force`, `-v`. Veja `--help`.
+Opções comuns: `--tickers PETR4 VALE3`, `--workers 8`, `--force`, `-v`. Veja `--help`.
 
 * A lista de tickers vem do FCA da CVM (`valor_mobiliario`): ações e units ativas na B3.
 * Os ZIPs da CVM são extraídos e cada CSV vai para `<conjunto>/<tabela>/ano=<ano>/` no Volume `cvm`,
@@ -231,15 +250,15 @@ Uma regra que passe a ter muito mais violações de uma atualização para outra
 
 | Quando (horário de Brasília) | O que faz |
 |---|---|
-| segunda a sexta, 19:30 | cotações dos últimos 7 dias + pipeline |
-| sábado, 07:00 | CVM (cadastro + DFP, ITR, FCA, FRE do ano anterior e do atual) + pipeline |
-| à mão (Actions > Run workflow) | escolhe as fontes e o ambiente |
+| segunda a sexta, 19:30 | cotações dos últimos 7 dias + pipeline do `prod` |
+| sábado, 07:00 | CVM (cadastro + DFP, ITR, FCA, FRE do ano anterior e do atual) + pipeline do `prod` |
+| à mão (Actions > Run workflow) | escolhe as fontes e o ambiente do pipeline |
 
 Configuração em *Settings > Secrets and variables > Actions*:
 
 * secrets `DATABRICKS_HOST` e `DATABRICKS_TOKEN` (ou `DATABRICKS_CLIENT_ID` + `DATABRICKS_CLIENT_SECRET`,
   de um service principal);
-* variável `LAKEHOUSE_TARGET` (`dev` ou `prod`; padrão `dev`).
+* variável `LAKEHOUSE_TARGET` (ambiente do pipeline e das verificações; padrão `prod`).
 
 O pipeline é disparado por `uv run run-pipeline [--target prod]`, que acha o pipeline pelo nome
 (`lakehouse_etl_<alvo>`) e espera a atualização terminar; também serve para rodar à mão.
@@ -247,19 +266,26 @@ O pipeline é disparado por `uv run run-pipeline [--target prod]`, que acha o pi
 ### CI/CD
 
 ```
-branch -> PR --CI: Testes (lint, pytest, bundle validate)--> merge no master --CD: Deploy--> dev
+branch -> PR --CI: Testes (lint, pytest, bundle validate)--> merge no master
+  --CD: Deploy--> dev (deploy + pipeline + verificações) --sua aprovação--> prod (deploy)
 ```
 
 * **CI** — [testes.yml](.github/workflows/testes.yml), a cada push e pull request, com dois jobs:
   `testes` (ruff e pytest, veja [Testes](#testes)) e `bundle` (`databricks bundle validate` nos alvos dev e prod).
   O `master` é protegido: só recebe mudanças com os dois jobs verdes.
-* **CD** — [deploy.yml](.github/workflows/deploy.yml): quando o CI termina verde num push no `master` (um merge),
-  roda `databricks bundle deploy -t dev`. O workspace fica igual ao `master`, sem deploy pela máquina local.
+* **CD** — [deploy.yml](.github/workflows/deploy.yml): quando o CI termina verde num push no `master` (um merge):
+  1. `deploy-dev`: `databricks bundle deploy -t dev`, roda o pipeline do dev sobre os dados reais e o
+     `check-lakehouse`;
+  2. `deploy-prod`: espera a aprovação (environment `prod` no GitHub, com você como revisor obrigatório: na
+     execução, *Review deployments > Approve*) e roda `databricks bundle deploy -t prod`. O código novo vale no
+     `prod` a partir da próxima atualização.
+
+  O workspace fica igual ao `master`, sem deploy pela máquina local.
   Sem `--auto-approve`: se o deploy quiser apagar ou recriar algo, falha sem mudar nada e o GitHub manda e-mail;
   aí revise o plano e faça o deploy à mão. Também dá para reimplantar à mão em *Actions > Deploy > Run workflow*.
 * O CD implanta código e configuração; os dados continuam com o workflow de atualização acima, que usa o
   código implantado.
-* O `prod` ainda é implantado à mão (`databricks bundle deploy -t prod`).
+* Sem aprovação, o `prod` fica na versão anterior; uma aprovação recusada não desfaz o deploy no `dev`.
 
 ### Testes
 
