@@ -1,12 +1,16 @@
-# CD: implanta o bundle (pipeline, schemas, volumes, dashboard) no dev depois de cada merge no master,
-# quando o CI ("Testes") termina verde. O workspace fica sempre igual ao master; ninguém precisa rodar
-# `databricks bundle deploy` da própria máquina.
+# CD: leva cada versão do master para o dev e, com a sua aprovação, para o prod.
+#
+#   merge no master -> CI ("Testes") verde
+#     -> deploy-dev:  bundle deploy no dev, roda o pipeline do dev (sobre a landing do prod) e as
+#                     verificações. Valida o código novo com os dados reais antes de valer.
+#     -> deploy-prod: espera aprovação no GitHub (environment "prod", Settings > Environments) e faz o
+#                     bundle deploy no prod. A próxima atualização agendada do prod já usa o código novo.
 #
 # Segurança: sem --auto-approve. Se o deploy quiser apagar ou recriar algo (schema, volume, pipeline,
 # dashboard), ele falha, nada muda e o GitHub manda e-mail; aí o deploy é feito à mão, depois de revisar.
 #
-# Só implanta código e configuração: a coleta e o processamento dos dados são o workflow "Atualização do
-# lakehouse", que usa o código que estiver implantado.
+# Só implanta código e configuração (e, no dev, reprocessa); a coleta e a atualização do prod são o
+# workflow "Atualização do lakehouse".
 #
 # Credenciais: os mesmos secrets DATABRICKS_HOST e DATABRICKS_TOKEN da atualização.
 name: Deploy
@@ -18,13 +22,19 @@ on:
     branches: [master]
   workflow_dispatch:  # reimplantar à mão o master atual
 
-# Um deploy por vez; um merge novo espera o anterior terminar.
+# Um deploy por vez; um merge novo espera o anterior terminar (inclusive a aprovação do prod).
 concurrency:
-  group: deploy-dev
+  group: deploy
   cancel-in-progress: false
 
 permissions:
   contents: read
+
+env:
+  DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+  DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+  # o commit que passou no CI (e não o master de agora, que pode ter andado)
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   deploy-dev:
@@ -33,31 +43,60 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     environment: dev
     env:
-      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      LAKEHOUSE_TARGET: dev
     steps:
       - uses: actions/checkout@v4
         with:
-          # o commit que passou no CI (e não o master de agora, que pode ter andado)
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ env.COMMIT }}
 
       - uses: databricks/setup-cli@main
         with:
           version: 1.28.0  # a mesma da máquina local
 
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências
+        run: uv sync --frozen --no-default-groups --group ingest
+
       - name: Deploy no dev
         run: databricks bundle deploy -t dev
+
+      # O pipeline do dev lê a landing do prod: testa o código novo com os dados reais.
+      - name: Rodar o pipeline do dev
+        run: uv run --no-sync run-pipeline
+
+      - name: Verificar o dev
+        run: uv run --no-sync check-lakehouse
+
+  deploy-prod:
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # O environment "prod" exige aprovação (Settings > Environments > prod > Required reviewers):
+    # o job fica esperando até alguém clicar em "Review deployments" na execução.
+    environment: prod
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - uses: databricks/setup-cli@main
+        with:
+          version: 1.28.0
+
+      - name: Deploy no prod
+        run: databricks bundle deploy -t prod
 
       - name: Resumo
         if: always()
         run: |
           {
-            echo "### Deploy no dev"
-            echo "Commit: \`${{ github.event.workflow_run.head_sha || github.sha }}\`"
-            echo '```'
-            databricks bundle summary -t dev 2>&1 | head -40
-            echo '```'
+            echo "### Deploy no prod"
+            echo "Commit: \`${COMMIT}\`"
+            echo "O código novo vale a partir da próxima atualização do prod (agendada ou à mão)."
           } >> "$GITHUB_STEP_SUMMARY"

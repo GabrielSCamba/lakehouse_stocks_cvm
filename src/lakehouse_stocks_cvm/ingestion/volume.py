@@ -69,8 +69,10 @@ def add_volume_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--target",
         choices=list(TARGET_CATALOGS),
-        default=os.environ.get("LAKEHOUSE_TARGET", "dev"),
-        help="Ambiente que recebe os arquivos; define o catálogo (padrão: dev).",
+        # Sempre prod, mesmo com LAKEHOUSE_TARGET=dev: o dev lê a landing do prod (landing_catalog no
+        # databricks.yml), então coletar no dev não alimentaria nenhum pipeline.
+        default="prod",
+        help="Ambiente que recebe os arquivos; define o catálogo (padrão: prod, a landing usada por dev e prod).",
     )
     parser.add_argument(
         "--catalog",

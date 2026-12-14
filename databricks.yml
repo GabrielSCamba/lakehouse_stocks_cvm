@@ -25,6 +25,10 @@ sync:
 variables:
   catalog:
     description: Catálogo do ambiente (dev ou prod)
+  landing_catalog:
+    description: >-
+      Catálogo cuja landing o pipeline lê. Os coletores só gravam na landing do prod; o dev lê a mesma
+      landing (só leitura) para testar cada versão do código com os dados reais, sem coletar duas vezes.
   warehouse_id:
     description: SQL warehouse que executa as consultas dos dashboards
     lookup:
@@ -46,6 +50,7 @@ targets:
       host: https://dbc-23c6512a-c7d8.cloud.databricks.com
     variables:
       catalog: dev
+      landing_catalog: prod
   prod:
     mode: production
     workspace:
@@ -54,6 +59,7 @@ targets:
       root_path: /Workspace/Users/gabriel.camba@outlook.com/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: prod
+      landing_catalog: prod
     permissions:
       - user_name: gabriel.camba@outlook.com
         level: CAN_MANAGE
