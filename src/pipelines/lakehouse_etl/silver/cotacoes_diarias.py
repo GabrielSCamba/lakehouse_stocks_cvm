@@ -7,8 +7,8 @@ pegar correções do Yahoo). Fica a coleta mais recente de cada ticker x dia.
 """
 
 from pyspark import pipelines as dp
-from pyspark.sql import DataFrame, Window
-from pyspark.sql import functions as F
+from pyspark.sql import DataFrame
+from regras import silver
 
 CATALOG = spark.conf.get("catalog")  # noqa: F821  (spark é injetado pelo pipeline)
 
@@ -37,24 +37,4 @@ CATALOG = spark.conf.get("catalog")  # noqa: F821  (spark é injetado pelo pipel
     }
 )
 def cotacoes_diarias() -> DataFrame:
-    df = spark.read.table("yfinance_prices_1d").withColumn(  # noqa: F821
-        "coletado_em", F.to_timestamp("collected_at")
-    )
-    w = Window.partitionBy("ticker", "date").orderBy(F.col("coletado_em").desc(), F.col("_arquivo").desc())
-    return (
-        df.withColumn("_rn", F.row_number().over(w))
-        .filter("_rn = 1")
-        .select(
-            "ticker",
-            F.to_date("date").alias("data"),
-            F.col("open").alias("abertura"),
-            F.col("high").alias("maxima"),
-            F.col("low").alias("minima"),
-            F.col("close").alias("fechamento"),
-            F.col("adj_close").alias("fechamento_ajustado"),
-            "volume",
-            F.coalesce("dividends", F.lit(0.0)).alias("dividendos"),
-            F.coalesce("stock_splits", F.lit(0.0)).alias("desdobramento"),
-            "coletado_em",
-        )
-    )
+    return silver.cotacoes_diarias(spark.read.table("yfinance_prices_1d"))  # noqa: F821
